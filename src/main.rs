@@ -15,7 +15,7 @@ mod theme;
 use buffer::Sel;
 use doc::{Document, Encoding, Eol};
 use eframe::egui::{
-    self, Button, CentralPanel, FontId, Id, Key, KeyboardShortcut, Modifiers, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, ViewportCommand, pos2, vec2,
+    self, Button, CentralPanel, Color32, FontId, Id, Key, KeyboardShortcut, Modifiers, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, ViewportCommand, pos2, vec2,
 };
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde::{Deserialize, Serialize};
@@ -31,8 +31,70 @@ use syntect::parsing::SyntaxSet;
 enum Cmd {
     New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab,
     Find, Replace, FindNext, FindPrev, GoTo, Undo, Redo, SelectAll,
-    Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower, TrimTrailing,
-    ZoomIn, ZoomOut, ZoomReset, Escape,
+    Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower, TitleCase, InvertCase, TrimTrailing,
+    Lines(ops::LineOp),
+    ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
+    Palette, GoAnything, Escape,
+}
+
+impl Cmd {
+    /// Toutes les commandes de la palette (Ctrl+Maj+P), dans l'ordre affiché sans filtre.
+    fn all() -> Vec<Cmd> {
+        use Cmd::*;
+        let mut v = vec![
+            New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindNext,
+            FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
+            TitleCase, InvertCase, TrimTrailing,
+        ];
+        v.extend(ops::LineOp::ALL.map(Lines));
+        v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
+        v
+    }
+
+    fn label(self) -> &'static str {
+        use Cmd::*;
+        match self {
+            New => "Nouveau",
+            Open => "Ouvrir…",
+            Save => "Enregistrer",
+            SaveAs => "Enregistrer sous…",
+            SaveAll => "Tout enregistrer",
+            Reload => "Recharger depuis le disque",
+            Close => "Fermer",
+            CloseAll => "Tout fermer",
+            ReopenClosed => "Rouvrir le dernier fermé",
+            NextTab => "Onglet suivant",
+            PrevTab => "Onglet précédent",
+            Find => "Rechercher…",
+            Replace => "Remplacer…",
+            FindNext => "Rechercher le suivant",
+            FindPrev => "Rechercher le précédent",
+            GoTo => "Aller à la ligne…",
+            GoAnything => "Aller à un fichier ouvert ou récent…",
+            Undo => "Annuler",
+            Redo => "Rétablir",
+            SelectAll => "Tout sélectionner",
+            Duplicate => "Dupliquer la ligne",
+            DeleteLine => "Supprimer la ligne",
+            MoveUp => "Monter la ligne",
+            MoveDown => "Descendre la ligne",
+            Comment => "Commenter / décommenter",
+            Upper => "MAJUSCULES",
+            Lower => "minuscules",
+            TitleCase => "Majuscule En Début De Mot",
+            InvertCase => "iNVERSER lA cASSE",
+            TrimTrailing => "Supprimer les espaces de fin",
+            Lines(op) => op.label(),
+            ZoomIn => "Zoom +",
+            ZoomOut => "Zoom -",
+            ZoomReset => "Zoom par défaut",
+            ToggleWrap => "Retour automatique à la ligne",
+            ToggleLineNumbers => "Numéros de ligne",
+            ToggleAutoClose => "Fermeture automatique des parenthèses et guillemets",
+            Palette => "Palette de commandes…",
+            Escape => "Fermer le dialogue",
+        }
+    }
 }
 
 const CTRL: Modifiers = Modifiers::COMMAND;
@@ -54,6 +116,9 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::Tab, Cmd::NextTab),
     (CTRL, Key::PageDown, Cmd::NextTab),
     (CTRL, Key::PageUp, Cmd::PrevTab),
+    (CTRL_SHIFT, Key::P, Cmd::Palette),
+    (CTRL, Key::P, Cmd::GoAnything),
+    (CTRL, Key::J, Cmd::Lines(ops::LineOp::Join)),
     (CTRL, Key::F, Cmd::Find),
     (CTRL, Key::H, Cmd::Replace),
     (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
@@ -85,11 +150,12 @@ struct Config {
     wrap: bool,
     line_numbers: bool,
     theme: String,
+    auto_close: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into() }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true }
     }
 }
 
@@ -127,6 +193,26 @@ struct Find {
     regex: bool,
 }
 
+/// Palette : commandes (Ctrl+Maj+P) ou fichiers (Ctrl+P, « :123 » = aller à la ligne).
+#[derive(Default)]
+struct PaletteUi {
+    open: bool,
+    files: bool,
+    query: String,
+    sel: usize,
+    focus: bool,
+}
+
+#[derive(Clone)]
+enum PalItem {
+    Cmd(Cmd),
+    Theme(&'static str),
+    Lang(String),
+    Tab(usize),
+    File(PathBuf),
+    Line(usize),
+}
+
 #[derive(Clone, Copy)]
 enum FindAct { Next, Prev, Count, Replace, ReplaceAll, ReplaceAllDocs }
 
@@ -142,6 +228,7 @@ struct App {
     applied: Option<(Arc<Theme>, theme::Palette)>,
     langs: Vec<String>,
     find: Find,
+    palette: PaletteUi,
     goto: Option<String>,
     status: String,
     closed: Vec<PathBuf>,
@@ -200,6 +287,7 @@ impl App {
             applied: None,
             langs,
             find: Find::default(),
+            palette: PaletteUi::default(),
             goto: None,
             status: String::new(),
             closed: vec![],
@@ -628,6 +716,21 @@ impl App {
             },
             Cmd::Upper => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, str::to_uppercase)),
             Cmd::Lower => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, str::to_lowercase)),
+            Cmd::TitleCase => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, ops::title_case)),
+            Cmd::InvertCase => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, ops::invert_case)),
+            Cmd::Lines(op) => {
+                let d = self.doc_mut();
+                d.buf.block_op(|s| op.apply(s));
+                d.view.scroll_to_caret = true;
+                self.focus_editor(ctx);
+            }
+            Cmd::ToggleWrap => self.cfg.wrap ^= true,
+            Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
+            Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
+            Cmd::Palette | Cmd::GoAnything => {
+                self.palette = PaletteUi { open: true, files: cmd == Cmd::GoAnything, focus: true, ..Default::default() };
+                ctx.memory_mut(|m| m.surrender_focus(editor_id(self.doc().uid)));
+            }
             Cmd::TrimTrailing => {
                 let d = self.doc_mut();
                 let t = ops::trim_trailing(&d.search_text());
@@ -641,10 +744,11 @@ impl App {
             Cmd::ZoomOut => self.cfg.font_size = (self.cfg.font_size - 1.0).max(6.0),
             Cmd::ZoomReset => self.cfg.font_size = 14.0,
             Cmd::Escape => {
-                if self.find.open || self.goto.is_some() {
+                if self.find.open || self.goto.is_some() || self.palette.open {
                     self.focus_editor(ctx);
                 }
                 self.find.open = false;
+                self.palette.open = false;
                 self.goto = None;
             }
         }
@@ -656,7 +760,8 @@ impl App {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let ctx = ui.ctx().clone();
-        let item = |ui: &mut egui::Ui, label: &str, cmd: Cmd, cmds: &mut Vec<Cmd>| {
+        let item = |ui: &mut egui::Ui, cmd: Cmd, cmds: &mut Vec<Cmd>| {
+            let label = cmd.label();
             let sc = match cmd {
                 Cmd::Undo => "Ctrl+Z".into(),
                 Cmd::Redo => "Ctrl+Y".into(),
@@ -669,8 +774,8 @@ impl App {
         };
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Fichier", |ui| {
-                item(ui, "Nouveau", Cmd::New, cmds);
-                item(ui, "Ouvrir…", Cmd::Open, cmds);
+                item(ui, Cmd::New, cmds);
+                item(ui, Cmd::Open, cmds);
                 ui.menu_button("Fichiers récents", |ui| {
                     let mut open = None;
                     for p in &self.cfg.recent {
@@ -687,34 +792,42 @@ impl App {
                         self.open_path(&p);
                     }
                 });
-                item(ui, "Rouvrir le dernier fermé", Cmd::ReopenClosed, cmds);
-                item(ui, "Recharger depuis le disque", Cmd::Reload, cmds);
+                item(ui, Cmd::ReopenClosed, cmds);
+                item(ui, Cmd::Reload, cmds);
                 ui.separator();
-                item(ui, "Enregistrer", Cmd::Save, cmds);
-                item(ui, "Enregistrer sous…", Cmd::SaveAs, cmds);
-                item(ui, "Tout enregistrer", Cmd::SaveAll, cmds);
+                item(ui, Cmd::Save, cmds);
+                item(ui, Cmd::SaveAs, cmds);
+                item(ui, Cmd::SaveAll, cmds);
                 ui.separator();
-                item(ui, "Fermer", Cmd::Close, cmds);
-                item(ui, "Tout fermer", Cmd::CloseAll, cmds);
+                item(ui, Cmd::Close, cmds);
+                item(ui, Cmd::CloseAll, cmds);
                 ui.separator();
                 if ui.add(Button::new("Quitter").shortcut_text("Alt+F4")).clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
             });
             ui.menu_button("Édition", |ui| {
-                item(ui, "Annuler", Cmd::Undo, cmds);
-                item(ui, "Rétablir", Cmd::Redo, cmds);
-                item(ui, "Tout sélectionner", Cmd::SelectAll, cmds);
+                item(ui, Cmd::Undo, cmds);
+                item(ui, Cmd::Redo, cmds);
+                item(ui, Cmd::SelectAll, cmds);
                 ui.separator();
-                item(ui, "Dupliquer la ligne", Cmd::Duplicate, cmds);
-                item(ui, "Supprimer la ligne", Cmd::DeleteLine, cmds);
-                item(ui, "Monter la ligne", Cmd::MoveUp, cmds);
-                item(ui, "Descendre la ligne", Cmd::MoveDown, cmds);
+                item(ui, Cmd::Duplicate, cmds);
+                item(ui, Cmd::DeleteLine, cmds);
+                item(ui, Cmd::MoveUp, cmds);
+                item(ui, Cmd::MoveDown, cmds);
                 ui.separator();
-                item(ui, "Commenter / décommenter", Cmd::Comment, cmds);
-                item(ui, "MAJUSCULES", Cmd::Upper, cmds);
-                item(ui, "minuscules", Cmd::Lower, cmds);
-                item(ui, "Supprimer les espaces de fin", Cmd::TrimTrailing, cmds);
+                item(ui, Cmd::Comment, cmds);
+                ui.menu_button("Casse", |ui| {
+                    for c in [Cmd::Upper, Cmd::Lower, Cmd::TitleCase, Cmd::InvertCase] {
+                        item(ui, c, cmds);
+                    }
+                });
+                ui.menu_button("Lignes", |ui| {
+                    for op in ops::LineOp::ALL {
+                        item(ui, Cmd::Lines(op), cmds);
+                    }
+                    item(ui, Cmd::TrimTrailing, cmds);
+                });
                 ui.separator();
                 ui.menu_button("Conversion des fins de ligne", |ui| {
                     let d = &mut self.docs[self.active];
@@ -727,11 +840,14 @@ impl App {
                 });
             });
             ui.menu_button("Recherche", |ui| {
-                item(ui, "Rechercher…", Cmd::Find, cmds);
-                item(ui, "Remplacer…", Cmd::Replace, cmds);
-                item(ui, "Suivant", Cmd::FindNext, cmds);
-                item(ui, "Précédent", Cmd::FindPrev, cmds);
-                item(ui, "Aller à la ligne…", Cmd::GoTo, cmds);
+                item(ui, Cmd::Find, cmds);
+                item(ui, Cmd::Replace, cmds);
+                item(ui, Cmd::FindNext, cmds);
+                item(ui, Cmd::FindPrev, cmds);
+                item(ui, Cmd::GoTo, cmds);
+                item(ui, Cmd::GoAnything, cmds);
+                ui.separator();
+                item(ui, Cmd::Palette, cmds);
             });
             ui.menu_button("Affichage", |ui| {
                 ui.checkbox(&mut self.cfg.wrap, "Retour automatique à la ligne");
@@ -747,11 +863,12 @@ impl App {
                     }
                 });
                 ui.separator();
-                item(ui, "Zoom +", Cmd::ZoomIn, cmds);
-                item(ui, "Zoom -", Cmd::ZoomOut, cmds);
-                item(ui, "Zoom par défaut", Cmd::ZoomReset, cmds);
+                item(ui, Cmd::ZoomIn, cmds);
+                item(ui, Cmd::ZoomOut, cmds);
+                item(ui, Cmd::ZoomReset, cmds);
             });
             ui.menu_button("Paramètres", |ui| {
+                ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
                 ui.checkbox(&mut self.cfg.hot_exit, "Mémoriser les documents non enregistrés")
                     .on_hover_text("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage.");
             });
@@ -863,6 +980,7 @@ impl App {
         let col = editor::dcol_of(&b.line_text(line), b.sel.head - b.line_start(line)) + 1;
         let sel_lines = b.line_of(sb) - b.line_of(sa) + 1;
         let size = format!("{} lignes · {}", b.rope.len_lines(), human_size(b.rope.len_bytes()));
+        let b_lines = b.rope.len_lines();
         let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
         let weak = |t: String| RichText::new(t).color(pal.muted).size(12.5);
         ui.horizontal(|ui| {
@@ -872,7 +990,8 @@ impl App {
                 ui.label(weak(format!("{} sélectionné(s), {sel_lines} ligne(s)", sb - sa)));
             }
             ui.label(weak(size));
-            if let Some(p) = progress {
+            // Seulement sur les gros fichiers : ailleurs la coloration finit en quelques ms (pas de clignotement).
+            if let Some(p) = progress.filter(|_| b_lines > 50_000) {
                 if p < 1.0 {
                     ui.add(egui::ProgressBar::new(p).desired_width(90.0).desired_height(10.0).fill(pal.accent.gamma_multiply(0.7)))
                         .on_hover_text("Coloration syntaxique en arrière-plan");
@@ -924,11 +1043,114 @@ impl App {
         if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
-        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme };
+        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close };
         d.view.show(ui, id, &mut d.buf, &set);
     }
 
+    fn palette_items(&self) -> Vec<(String, String, PalItem)> {
+        let q = self.palette.query.trim();
+        if self.palette.files {
+            if let Some(n) = q.strip_prefix(':').and_then(|n| n.trim().parse::<usize>().ok()) {
+                return vec![(format!("Aller à la ligne {n}"), String::new(), PalItem::Line(n))];
+            }
+            let mut v: Vec<_> = self.docs.iter().enumerate().map(|(i, d)| {
+                let hint = d.path.as_ref().map_or_else(|| "non enregistré".into(), |p| p.display().to_string());
+                (d.title(), hint, PalItem::Tab(i))
+            }).collect();
+            for p in self.cfg.recent.iter().filter(|p| !self.docs.iter().any(|d| d.path.as_ref() == Some(*p))) {
+                let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                v.push((name, p.display().to_string(), PalItem::File(p.clone())));
+            }
+            return v;
+        }
+        let ctx_sc = |c: Cmd| SHORTCUTS.iter().find(|s| s.2 == c).map(|&(m, k, _)| format_shortcut(m, k)).unwrap_or_default();
+        let mut v: Vec<_> = Cmd::all().into_iter().map(|c| (c.label().to_string(), ctx_sc(c), PalItem::Cmd(c))).collect();
+        v.extend(theme::THEMES.iter().map(|(n, _)| (format!("Thème : {n}"), String::new(), PalItem::Theme(n))));
+        v.extend(self.langs.iter().map(|l| (format!("Langage : {l}"), String::new(), PalItem::Lang(l.clone()))));
+        v
+    }
+
+    fn palette_ui(&mut self, ctx: &egui::Context) {
+        if !self.palette.open {
+            return;
+        }
+        let mut items = self.palette_items();
+        let q = self.palette.query.trim().to_string();
+        if !q.is_empty() && !q.starts_with(':') {
+            let mut scored: Vec<_> = items.into_iter().filter_map(|it| ops::fuzzy(&q, &it.0).map(|s| (s, it))).collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            items = scored.into_iter().map(|x| x.1).collect();
+        }
+        let pal = self.pal();
+        let mut chosen = None;
+        let p = &mut self.palette;
+        egui::Area::new(Id::unique("palette")).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(8).corner_radius(8).show(ui, |ui| {
+                ui.set_width(600.0);
+                let (down, up, enter) = ui.input_mut(|i| {
+                    (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter))
+                });
+                let hint = if p.files { "Fichier ouvert ou récent…   (:123 pour aller à une ligne)" } else { "Commande, thème ou langage…" };
+                let r = ui.add(TextEdit::singleline(&mut p.query).id(Id::unique("palette_q")).hint_text(hint).desired_width(f32::INFINITY).font(egui::TextStyle::Body).margin(vec2(8.0, 6.0)));
+                if std::mem::take(&mut p.focus) {
+                    r.request_focus();
+                }
+                if r.changed() {
+                    p.sel = 0;
+                }
+                let n = items.len().min(300);
+                if n > 0 {
+                    if down { p.sel = (p.sel + 1) % n }
+                    if up { p.sel = (p.sel + n - 1) % n }
+                }
+                p.sel = p.sel.min(n.saturating_sub(1));
+                ui.add_space(4.0);
+                ScrollArea::vertical().max_height(400.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (i, (label, hint, item)) in items.iter().take(n).enumerate() {
+                        let selected = i == p.sel;
+                        let resp = ui.add(
+                            Button::new(RichText::new(label).size(14.0))
+                                .shortcut_text(RichText::new(hint).color(pal.muted).size(12.0))
+                                .fill(if selected { pal.accent.gamma_multiply(0.30) } else { Color32::TRANSPARENT })
+                                .frame_when_inactive(selected)
+                                .min_size(vec2(ui.available_width(), 26.0)),
+                        );
+                        if selected && (up || down) {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            chosen = Some(item.clone());
+                        }
+                    }
+                    if n == 0 {
+                        ui.label(RichText::new("Aucun résultat").color(pal.muted));
+                    }
+                });
+                if enter {
+                    chosen = items.get(p.sel).map(|x| x.2.clone());
+                }
+            });
+        });
+        let Some(item) = chosen else { return };
+        self.palette.open = false;
+        self.focus_editor(ctx);
+        match item {
+            PalItem::Cmd(c) => self.run(ctx, c),
+            PalItem::Theme(t) => self.cfg.theme = t.into(),
+            PalItem::Lang(l) => self.doc_mut().lang = l,
+            PalItem::Tab(i) => self.active = i,
+            PalItem::File(p) => self.open_path(&p),
+            PalItem::Line(n) => {
+                let d = self.doc_mut();
+                let total = d.buf.rope.len_lines();
+                d.buf.sel = Sel::caret(d.buf.line_start(n.clamp(1, total) - 1));
+                d.view.scroll_to_caret = true;
+            }
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
+        self.palette_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
         let title = if self.find.replace { "Remplacer" } else { "Rechercher" };
@@ -1103,6 +1325,20 @@ impl eframe::App for App {
             }
         }
     }
+}
+
+fn format_shortcut(m: Modifiers, k: Key) -> String {
+    let mut s = String::new();
+    if m.command || m.ctrl {
+        s += "Ctrl+";
+    }
+    if m.alt {
+        s += "Alt+";
+    }
+    if m.shift {
+        s += "Maj+";
+    }
+    s + k.symbol_or_name()
 }
 
 fn human_size(n: usize) -> String {

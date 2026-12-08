@@ -169,9 +169,204 @@ pub fn replace_all(s: &str, re: &Regex, rep: &str, regex_mode: bool) -> (String,
     (out.into_owned(), n)
 }
 
+pub fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if start { out.extend(c.to_uppercase()) } else { out.extend(c.to_lowercase()) }
+            start = false;
+        } else {
+            out.push(c);
+            start = c != '\'';
+        }
+    }
+    out
+}
+
+pub fn invert_case(s: &str) -> String {
+    s.chars().flat_map(|c| -> Box<dyn Iterator<Item = char>> {
+        if c.is_uppercase() { Box::new(c.to_lowercase()) } else { Box::new(c.to_uppercase()) }
+    }).collect()
+}
+
+/// Opérations « blocs de lignes » (menu Édition > Lignes). Entrée et sortie : les lignes
+/// sélectionnées, sans le `\n` final.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LineOp {
+    SortAsc,
+    SortDesc,
+    SortNoCase,
+    SortNatural,
+    Unique,
+    RemoveEmpty,
+    Reverse,
+    Join,
+    TabsToSpaces,
+    SpacesToTabs,
+    TrimBoth,
+}
+
+impl LineOp {
+    pub const ALL: [LineOp; 11] = [
+        Self::SortAsc, Self::SortDesc, Self::SortNoCase, Self::SortNatural, Self::Unique, Self::RemoveEmpty,
+        Self::Reverse, Self::Join, Self::TabsToSpaces, Self::SpacesToTabs, Self::TrimBoth,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SortAsc => "Trier les lignes (A → Z)",
+            Self::SortDesc => "Trier les lignes (Z → A)",
+            Self::SortNoCase => "Trier les lignes (sans tenir compte de la casse)",
+            Self::SortNatural => "Trier les lignes (ordre naturel : 2 avant 10)",
+            Self::Unique => "Supprimer les lignes en double",
+            Self::RemoveEmpty => "Supprimer les lignes vides",
+            Self::Reverse => "Inverser l'ordre des lignes",
+            Self::Join => "Joindre les lignes",
+            Self::TabsToSpaces => "Tabulations → espaces",
+            Self::SpacesToTabs => "Espaces de début → tabulations",
+            Self::TrimBoth => "Supprimer les espaces de début et de fin",
+        }
+    }
+
+    pub fn apply(self, s: &str) -> String {
+        let mut lines: Vec<&str> = s.split('\n').collect();
+        match self {
+            Self::SortAsc => lines.sort_unstable(),
+            Self::SortDesc => lines.sort_unstable_by(|a, b| b.cmp(a)),
+            Self::SortNoCase => lines.sort_by_cached_key(|l| l.to_lowercase()),
+            Self::SortNatural => lines.sort_by(|a, b| natural_cmp(a, b)),
+            Self::Unique => {
+                let mut seen = std::collections::HashSet::new();
+                lines.retain(|l| seen.insert(*l));
+            }
+            Self::RemoveEmpty => lines.retain(|l| !l.trim().is_empty()),
+            Self::Reverse => lines.reverse(),
+            Self::Join => return lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "),
+            Self::TabsToSpaces => return lines.iter().map(|l| expand_tabs(l)).collect::<Vec<_>>().join("\n"),
+            Self::SpacesToTabs => {
+                return lines
+                    .iter()
+                    .map(|l| {
+                        let lead = l.len() - l.trim_start_matches([' ', '\t']).len();
+                        let w = crate::editor::dwidth(l[..lead].chars());
+                        format!("{}{}{}", "\t".repeat(w / crate::editor::TAB), " ".repeat(w % crate::editor::TAB), &l[lead..])
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            Self::TrimBoth => return lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join("\n"),
+        }
+        lines.join("\n")
+    }
+}
+
+fn expand_tabs(l: &str) -> String {
+    let mut out = String::with_capacity(l.len());
+    let mut col = 0;
+    for c in l.chars() {
+        if c == '\t' {
+            let n = crate::editor::TAB - col % crate::editor::TAB;
+            out.extend(std::iter::repeat_n(' ', n));
+            col += n;
+        } else {
+            out.push(c);
+            col += 1;
+        }
+    }
+    out
+}
+
+/// Comparaison « naturelle » : les nombres sont comparés par valeur (file2 < file10).
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (x.first(), y.first()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let nx = x.iter().take_while(|c| c.is_ascii_digit()).count();
+                let ny = y.iter().take_while(|c| c.is_ascii_digit()).count();
+                let (dx, dy) = (&x[..nx], &y[..ny]);
+                let tx = dx.iter().position(|&c| c != b'0').map_or(&dx[nx..], |i| &dx[i..]);
+                let ty = dy.iter().position(|&c| c != b'0').map_or(&dy[ny..], |i| &dy[i..]);
+                let o = tx.len().cmp(&ty.len()).then(tx.cmp(ty));
+                if o != Ordering::Equal {
+                    return o;
+                }
+                (x, y) = (&x[nx..], &y[ny..]);
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_ascii_lowercase().cmp(&d.to_ascii_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                (x, y) = (&x[1..], &y[1..]);
+            }
+        }
+    }
+}
+
+/// Correspondance floue (palette de commandes) : les caractères de `q` dans l'ordre.
+/// Score plus élevé pour les débuts de mot et les suites contiguës ; None si absent.
+pub fn fuzzy(q: &str, text: &str) -> Option<i32> {
+    let mut score = 0;
+    let mut prev_match = false;
+    let mut prev: Option<char> = None;
+    let mut qi = q.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).peekable();
+    for c in text.chars() {
+        let Some(&want) = qi.peek() else { break };
+        let lc = c.to_lowercase().next().unwrap_or(c);
+        if lc == want {
+            qi.next();
+            let word_start = prev.is_none_or(|p| !p.is_alphanumeric()) || (p_is_lower(prev) && c.is_uppercase());
+            score += 1 + if prev_match { 5 } else { 0 } + if word_start { 8 } else { 0 };
+            prev_match = true;
+        } else {
+            prev_match = false;
+        }
+        prev = Some(c);
+    }
+    if qi.peek().is_some() { None } else { Some(score * 100 - text.chars().count() as i32) }
+}
+
+fn p_is_lower(p: Option<char>) -> bool {
+    p.is_some_and(char::is_lowercase)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cases() {
+        assert_eq!(title_case("hello WORLD l'été"), "Hello World L'été");
+        assert_eq!(invert_case("aB é"), "Ab É");
+    }
+
+    #[test]
+    fn block_line_ops() {
+        assert_eq!(LineOp::SortAsc.apply("b\na\nC"), "C\na\nb");
+        assert_eq!(LineOp::SortNoCase.apply("b\na\nC"), "a\nb\nC");
+        assert_eq!(LineOp::SortNatural.apply("f10\nf2\nF1"), "F1\nf2\nf10");
+        assert_eq!(LineOp::Unique.apply("a\nb\na\n\n"), "a\nb\n");
+        assert_eq!(LineOp::RemoveEmpty.apply("a\n  \nb"), "a\nb");
+        assert_eq!(LineOp::Join.apply(" a \n\n b"), "a b");
+        assert_eq!(LineOp::TabsToSpaces.apply("\tx\ty"), "    x   y");
+        assert_eq!(LineOp::SpacesToTabs.apply("      x"), "\t  x");
+        assert_eq!(LineOp::Reverse.apply("1\n2\n3"), "3\n2\n1");
+    }
+
+    #[test]
+    fn fuzzy_ranks() {
+        assert!(fuzzy("xyz", "Trier les lignes").is_none());
+        let a = fuzzy("dup", "Dupliquer la ligne").unwrap();
+        let b = fuzzy("dup", "Supprimer les lignes en double").unwrap_or(i32::MIN);
+        assert!(a > b);
+        assert!(fuzzy("th dra", "Thème : Dracula").is_some());
+    }
 
     #[test]
     fn line_ops() {

@@ -165,6 +165,71 @@ impl Buffer {
         self.replace_tx(a, b, s, Sel::caret(end), typing);
     }
 
+    /// Frappe au clavier. Avec `pairs` : `(` insère `()` et place le curseur entre les deux,
+    /// une sélection est entourée, et taper un fermant déjà présent le saute.
+    pub fn type_text(&mut self, t: &str, pairs: bool) {
+        let mut cs = t.chars();
+        if let (true, Some(c), None) = (pairs, cs.next(), cs.next()) {
+            let (a, b) = self.sel.range();
+            let next = self.rope.get_char(b);
+            let prev = a.checked_sub(1).and_then(|i| self.rope.get_char(i));
+            if a == b && next == Some(c) && matches!(c, ')' | ']' | '}' | '"' | '\'' | '`') {
+                self.sel = Sel::caret(a + 1);
+                return;
+            }
+            let close = match c {
+                '(' => Some(')'),
+                '[' => Some(']'),
+                '{' => Some('}'),
+                '"' | '\'' | '`' => Some(c),
+                _ => None,
+            };
+            if let Some(cl) = close {
+                if a != b {
+                    let inner = self.slice(a, b);
+                    return self.replace(a, b, &format!("{c}{inner}{cl}"), Sel { anchor: a + 1, head: b + 1 });
+                }
+                let next_ok = next.is_none_or(|n| n.is_whitespace() || ")]},;:".contains(n));
+                // Pas de paire pour l'apostrophe de « it's » ou après un guillemet.
+                let prev_ok = c != cl || prev.is_none_or(|p| !p.is_alphanumeric() && p != c);
+                if next_ok && prev_ok {
+                    return self.replace(a, b, &format!("{c}{cl}"), Sel::caret(a + 1));
+                }
+            }
+        }
+        self.insert(t);
+    }
+
+    /// Retour arrière entre une paire vide `(|)` : supprime les deux. false si pas de paire.
+    pub fn backspace_pair(&mut self) -> bool {
+        let (a, b) = self.sel.range();
+        if a != b || a == 0 {
+            return false;
+        }
+        let pair = (self.rope.get_char(a - 1), self.rope.get_char(a));
+        let ok = matches!(pair, (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}')) | (Some('"'), Some('"')) | (Some('\''), Some('\'')) | (Some('`'), Some('`')));
+        if ok {
+            self.replace(a - 1, a + 1, "", Sel::caret(a - 1));
+        }
+        ok
+    }
+
+    /// Remplace les lignes entières de la sélection (tout le document si rien n'est sélectionné)
+    /// par `f(lignes)`, puis sélectionne le résultat. Pour trier, dédoublonner, joindre…
+    pub fn block_op(&mut self, f: impl FnOnce(&str) -> String) {
+        let (a, b) = self.sel.range();
+        let (l0, mut l1) = if a == b { (0, self.rope.len_lines() - 1) } else { (self.line_of(a), self.line_of(b)) };
+        // Sélection qui se termine en début de ligne : cette ligne n'en fait pas partie.
+        if a != b && l1 > l0 && b == self.line_start(l1) {
+            l1 -= 1;
+        }
+        let (start, end) = (self.line_start(l0), self.line_end(l1));
+        let old = self.slice(start, end);
+        let new = f(&old);
+        let sel = Sel { anchor: start, head: start + new.chars().count() };
+        self.replace_diff(start, &old, &new, sel);
+    }
+
     pub fn backspace(&mut self, word: bool) {
         let (a, b) = self.sel.range();
         if a != b {
@@ -299,6 +364,37 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_pairs() {
+        let mut b = Buffer::new("");
+        b.type_text("(", true);
+        b.type_text("x", true);
+        b.type_text(")", true); // saute le fermant
+        assert_eq!((b.text().as_str(), b.sel.head), ("(x)", 3));
+        b.type_text("'", true);
+        assert_eq!(b.text(), "(x)''");
+        assert!(b.backspace_pair());
+        assert_eq!(b.text(), "(x)");
+        let mut b = Buffer::new("it");
+        b.sel = Sel::caret(2);
+        b.type_text("'", true); // apostrophe : pas de paire
+        assert_eq!(b.text(), "it'");
+        b.sel = Sel { anchor: 0, head: 2 };
+        b.type_text("[", true); // entoure la sélection
+        assert_eq!(b.text(), "[it]'");
+    }
+
+    #[test]
+    fn block_op_selection() {
+        let mut b = Buffer::new("c\nb\na\nz");
+        b.sel = Sel { anchor: 0, head: 6 }; // c, b, a (s'arrête au début de "z")
+        b.block_op(|s| crate::ops::LineOp::SortAsc.apply(s));
+        assert_eq!(b.text(), "a\nb\nc\nz");
+        b.sel = Sel::caret(0); // rien de sélectionné : tout le document
+        b.block_op(|s| crate::ops::LineOp::SortDesc.apply(s));
+        assert_eq!(b.text(), "z\nc\nb\na");
+    }
 
     #[test]
     fn set_text_minimal() {

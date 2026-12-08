@@ -86,6 +86,7 @@ pub struct View {
     drag: Option<Drag>,
     last_press: (f64, Pos2, u8),
     rows_visible: usize,
+    pairs: bool,
 }
 
 pub struct Settings<'a> {
@@ -93,6 +94,8 @@ pub struct Settings<'a> {
     pub wrap: bool,
     pub line_numbers: bool,
     pub theme: &'a Theme,
+    /// Fermeture automatique des parenthèses et guillemets.
+    pub auto_close: bool,
 }
 
 impl View {
@@ -113,6 +116,7 @@ impl View {
             drag: None,
             last_press: (0.0, Pos2::ZERO, 0),
             rows_visible: 40,
+            pairs: true,
         }
     }
 
@@ -210,6 +214,7 @@ impl View {
 
     pub fn show(&mut self, ui: &mut egui::Ui, id: Id, buf: &mut Buffer, set: &Settings) {
         self.sync(buf);
+        self.pairs = set.auto_close;
         let font = FontId::monospace(set.font_size);
         let (cw, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, ' '), f.row_height(&font)));
         let th = &set.theme.settings;
@@ -560,7 +565,7 @@ impl View {
         for ev in events {
             match ev {
                 Event::Text(t) if !t.is_empty() && t != "\n" && t != "\r" && t != "\t" => {
-                    buf.insert(&t);
+                    buf.type_text(&t, self.pairs);
                     edited = true;
                 }
                 Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty() && t != "\n" && t != "\r" => {
@@ -682,7 +687,9 @@ impl View {
                 return (true, true);
             }
             Key::Backspace => {
-                buf.backspace(ctrl);
+                if ctrl || !self.pairs || !buf.backspace_pair() {
+                    buf.backspace(ctrl);
+                }
                 return (true, true);
             }
             Key::Delete => {
@@ -857,7 +864,7 @@ mod perf {
         let frame = |buf: &mut Buffer, view: &mut View, wrap: bool| {
             let t = std::time::Instant::now();
             let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))), ..Default::default() }, |ui| {
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true };
                 view.show(ui, Id::unique("e"), buf, &set);
             });
             t.elapsed()
