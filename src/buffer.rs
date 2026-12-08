@@ -34,6 +34,8 @@ struct Tx {
     before: Sel,
     after: Sel,
     typing: bool,
+    /// Frappe multi-curseur : les frappes suivantes s'y regroupent.
+    multi: bool,
 }
 
 /// Lignes touchées par une modification : `removed` lignes remplacées par `inserted` à partir de `line`.
@@ -46,7 +48,10 @@ pub struct Change {
 
 pub struct Buffer {
     pub rope: Rope,
+    /// Sélection principale (celle qui suit l'écran).
     pub sel: Sel,
+    /// Curseurs supplémentaires (multi-curseur, sélection en colonne), triés et disjoints.
+    pub extra: Vec<Sel>,
     undo: Vec<Tx>,
     redo: Vec<Tx>,
     next_id: u64,
@@ -63,7 +68,7 @@ fn is_word(c: char) -> bool {
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
-        Self { rope: Rope::from_str(text), sel: Sel::default(), undo: vec![], redo: vec![], next_id: 1, saved_id: 0, version: 0, changes: vec![] }
+        Self { rope: Rope::from_str(text), sel: Sel::default(), extra: vec![], undo: vec![], redo: vec![], next_id: 1, saved_id: 0, version: 0, changes: vec![] }
     }
 
     pub fn len(&self) -> usize {
@@ -94,6 +99,103 @@ impl Buffer {
     pub fn selected(&self) -> String {
         let (a, b) = self.sel.range();
         self.slice(a, b)
+    }
+
+    /// Toutes les sélections, dans l'ordre du texte.
+    pub fn sels(&self) -> Vec<Sel> {
+        let mut v: Vec<Sel> = std::iter::once(self.sel).chain(self.extra.iter().copied()).collect();
+        v.sort_by_key(|s| s.range());
+        v
+    }
+
+    /// Texte à copier : chaque sélection non vide, une par ligne en multi-curseur.
+    pub fn copy_text(&self) -> String {
+        self.sels().into_iter().filter(|s| !s.is_empty()).map(|s| {
+            let (a, b) = s.range();
+            self.slice(a, b)
+        }).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Fusionne les sélections qui se chevauchent ; garde la principale.
+    pub fn normalize_sels(&mut self) {
+        if self.extra.is_empty() {
+            return;
+        }
+        let prim = self.sel;
+        let mut all = self.sels();
+        all.dedup_by(|b, a| {
+            let ((a0, a1), (b0, b1)) = (a.range(), b.range());
+            let merge = b0 < a1 || (b0 == a1 && (a0 == a1 || b0 == b1)) || (a0, a1) == (b0, b1);
+            if merge {
+                let fwd = a.head >= a.anchor;
+                let (lo, hi) = (a0.min(b0), a1.max(b1));
+                *a = if fwd { Sel { anchor: lo, head: hi } } else { Sel { anchor: hi, head: lo } };
+            }
+            merge
+        });
+        let pi = all.iter().position(|s| {
+            let (a, b) = s.range();
+            (a..=b).contains(&prim.head)
+        }).unwrap_or(0);
+        self.sel = all.remove(pi);
+        self.extra = all;
+    }
+
+    /// Applique `f` à chaque sélection (multi-curseur), de la dernière à la première pour que
+    /// les positions des autres restent valables. Un seul pas d'annulation pour l'ensemble.
+    /// `f` reçoit le rang de la sélection dans l'ordre du texte.
+    pub fn each_sel(&mut self, mut f: impl FnMut(&mut Buffer, usize)) {
+        if self.extra.is_empty() {
+            return f(self, 0);
+        }
+        let prev_multi = self.undo.last().is_some_and(|t| t.multi) && self.redo.is_empty();
+        if let Some(t) = self.undo.last_mut() {
+            t.typing = false;
+        }
+        let prim = self.sel;
+        let mut all = self.sels();
+        let pi = all.iter().position(|s| *s == prim).unwrap_or(0);
+        self.extra.clear();
+        let mark = self.undo.len();
+        for i in (0..all.len()).rev() {
+            let (len0, start) = (self.len(), all[i].range().0);
+            self.sel = all[i];
+            f(self, i);
+            all[i] = self.sel;
+            let delta = self.len() as isize - len0 as isize;
+            if delta != 0 {
+                let sh = |p: usize| if p > start { p.saturating_add_signed(delta).max(start) } else { p };
+                for s in &mut all[i + 1..] {
+                    *s = Sel { anchor: sh(s.anchor), head: sh(s.head) };
+                }
+            }
+        }
+        let typing = self.undo.len() > mark && self.undo[mark..].iter().all(|t| t.typing);
+        if self.undo.len() > mark + 1 {
+            let rest: Vec<Tx> = self.undo.drain(mark + 1..).collect();
+            let first = &mut self.undo[mark];
+            for t in rest {
+                first.edits.extend(t.edits);
+                first.after = t.after;
+            }
+        }
+        if let Some(t) = self.undo.get_mut(mark) {
+            t.typing = false;
+            t.multi = typing;
+        }
+        // Frappe continue en multi-curseur : un seul pas d'annulation, comme en simple curseur.
+        if typing && prev_multi && mark > 0 {
+            let t = self.undo.pop().unwrap();
+            let prev = self.undo.last_mut().unwrap();
+            prev.edits.extend(t.edits);
+            prev.after = t.after;
+            prev.id = t.id;
+        } else if self.undo.len() == mark && mark > 0 {
+            self.undo[mark - 1].multi = false;
+        }
+        self.sel = all.remove(pi);
+        self.extra = all;
+        self.normalize_sels();
     }
 
     /// Texte de la ligne sans son saut de ligne.
@@ -154,7 +256,7 @@ impl Buffer {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.undo.push(Tx { id, edits: vec![e], before, after, typing });
+        self.undo.push(Tx { id, edits: vec![e], before, after, typing, multi: false });
     }
 
     /// Saisie : remplace la sélection par `s`.
@@ -256,6 +358,7 @@ impl Buffer {
 
     pub fn undo(&mut self) {
         let Some(t) = self.undo.pop() else { return };
+        self.extra.clear();
         for e in t.edits.iter().rev() {
             self.apply(e.at, e.at + e.inserted.chars().count(), &e.removed);
         }
@@ -265,6 +368,7 @@ impl Buffer {
 
     pub fn redo(&mut self) {
         let Some(t) = self.redo.pop() else { return };
+        self.extra.clear();
         for e in &t.edits {
             self.apply(e.at, e.at + e.removed.chars().count(), &e.inserted);
         }
@@ -364,6 +468,40 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_cursor_edit_and_undo() {
+        let mut b = Buffer::new("ab\ncd\nef");
+        b.sel = Sel::caret(0);
+        b.extra = vec![Sel::caret(3), Sel::caret(6)];
+        b.each_sel(|b, _| b.type_text("X", false));
+        b.each_sel(|b, _| b.type_text("Y", false));
+        assert_eq!(b.text(), "XYab\nXYcd\nXYef");
+        b.undo(); // la frappe groupée s'annule d'un coup
+        assert_eq!(b.text(), "ab\ncd\nef");
+        b.sel = Sel::caret(0);
+        b.extra = vec![Sel::caret(3), Sel::caret(6)];
+        b.each_sel(|b, _| b.type_text("X", false));
+        assert_eq!(b.text(), "Xab\nXcd\nXef");
+        assert_eq!(b.sels(), vec![Sel::caret(1), Sel::caret(5), Sel::caret(9)]);
+        b.each_sel(|b, _| b.backspace(false));
+        assert_eq!(b.text(), "ab\ncd\nef");
+        b.each_sel(|b, i| b.insert(&i.to_string())); // collage réparti : une ligne par curseur
+        assert_eq!(b.text(), "0ab\n1cd\n2ef");
+        b.undo();
+        assert_eq!(b.text(), "ab\ncd\nef");
+        assert!(b.extra.is_empty());
+    }
+
+    #[test]
+    fn normalize_merges_overlaps() {
+        let mut b = Buffer::new("hello world");
+        b.sel = Sel { anchor: 0, head: 5 };
+        b.extra = vec![Sel { anchor: 3, head: 8 }, Sel::caret(10), Sel::caret(10)];
+        b.normalize_sels();
+        assert_eq!(b.sels(), vec![Sel { anchor: 0, head: 8 }, Sel::caret(10)]);
+        assert_eq!(b.copy_text(), "hello wo");
+    }
 
     #[test]
     fn auto_pairs() {

@@ -31,7 +31,7 @@ pub fn dcol_of(line: &str, idx: usize) -> usize {
 }
 
 /// Caractère le plus proche de la colonne affichée `d`.
-fn char_of_dcol(line: &str, d: usize) -> usize {
+pub fn char_of_dcol(line: &str, d: usize) -> usize {
     let mut w = 0;
     for (i, c) in line.chars().enumerate() {
         let nw = if c == '\t' { (w / TAB + 1) * TAB } else { w + 1 };
@@ -48,6 +48,21 @@ enum Drag {
     Char,
     Word(usize, usize),
     Line(usize),
+    /// Sélection en colonne (Alt+glisser) : ligne et colonne d'ancrage.
+    Column(usize, usize),
+}
+
+/// Sélection rectangulaire de `a` à `h` (ligne, colonne affichée) : une sélection par ligne.
+pub fn column_select(buf: &mut Buffer, a: (usize, usize), h: (usize, usize)) {
+    let (l0, l1) = (a.0.min(h.0), a.0.max(h.0));
+    let mut v = Vec::with_capacity(l1 - l0 + 1);
+    for l in l0..=l1 {
+        let t = buf.line_text(l);
+        let ls = buf.line_start(l);
+        v.push(Sel { anchor: ls + char_of_dcol(&t, a.1), head: ls + char_of_dcol(&t, h.1) });
+    }
+    buf.sel = v.remove(h.0 - l0);
+    buf.extra = v;
 }
 
 /// Une rangée visible : un morceau `[d0, d1)` (en colonnes) d'une ligne, déjà mis en page.
@@ -87,6 +102,8 @@ pub struct View {
     last_press: (f64, Pos2, u8),
     rows_visible: usize,
     pairs: bool,
+    /// Sélection en colonne au clavier (Alt+Maj+flèches) : ancre et tête (ligne, colonne).
+    col: Option<((usize, usize), (usize, usize))>,
 }
 
 pub struct Settings<'a> {
@@ -117,6 +134,7 @@ impl View {
             last_press: (0.0, Pos2::ZERO, 0),
             rows_visible: 40,
             pairs: true,
+            col: None,
         }
     }
 
@@ -324,21 +342,37 @@ impl View {
                 let n = if now - t < 0.4 && lp.distance(p) < 4.0 { n % 3 + 1 } else { 1 };
                 self.last_press = (now, p, n);
                 let pos = self.hit(buf, p, &rows, &geo);
-                let shift = ui.input(|i| i.modifiers.shift);
+                let (shift, alt, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.modifiers.command));
                 self.want_col = None;
-                if in_gutter {
+                self.col = None;
+                if alt && !in_gutter {
+                    let c = self.hit_col(buf, p, &rows, &geo);
+                    self.drag = Some(Drag::Column(c.0, c.1));
+                    column_select(buf, c, c);
+                } else if ctrl && n == 1 && !in_gutter {
+                    // Ctrl+clic : ajoute un curseur.
+                    let old = buf.sel;
+                    buf.extra.push(old);
+                    buf.sel = Sel::caret(pos);
+                    buf.normalize_sels();
+                    self.drag = Some(Drag::Char);
+                } else if in_gutter {
+                    buf.extra.clear();
                     let l = buf.line_of(pos);
                     self.drag = Some(Drag::Line(l));
                     buf.sel = Sel { anchor: buf.line_start(l), head: buf.line_start((l + 1).min(buf.rope.len_lines() - 1)).max(buf.line_end(l)) };
                 } else if n == 2 {
+                    buf.extra.clear();
                     let (a, b) = buf.word_at(pos);
                     self.drag = Some(Drag::Word(a, b));
                     buf.sel = Sel { anchor: a, head: b };
                 } else if n == 3 {
+                    buf.extra.clear();
                     let l = buf.line_of(pos);
                     self.drag = Some(Drag::Line(l));
                     buf.sel = Sel { anchor: buf.line_start(l), head: if l + 1 < buf.rope.len_lines() { buf.line_start(l + 1) } else { buf.len() } };
                 } else {
+                    buf.extra.clear();
                     self.drag = Some(Drag::Char);
                     buf.sel = if shift { Sel { anchor: buf.sel.anchor, head: pos } } else { Sel::caret(pos) };
                 }
@@ -358,6 +392,10 @@ impl View {
             let pos = self.hit(buf, p, &rows, &geo);
             match mode {
                 Drag::Char => buf.sel.head = pos,
+                Drag::Column(l, c) => {
+                    let h = self.hit_col(buf, p, &rows, &geo);
+                    column_select(buf, (l, c), h);
+                }
                 Drag::Word(a, b) => {
                     let (wa, wb) = buf.word_at(pos);
                     buf.sel = if pos < a { Sel { anchor: b, head: wa } } else { Sel { anchor: a, head: wb.max(b) } };
@@ -379,16 +417,26 @@ impl View {
         let text_painter = ui.painter_at(text_rect);
         let (sa, sb) = buf.sel.range();
         let caret_line = buf.line_of(buf.sel.head);
-        let caret_row = self.row_col(buf, buf.sel.head);
         let sel_color = if focused { sel_bg } else { sel_bg.gamma_multiply(0.6) };
+        // Sélections visibles : la principale + les curseurs supplémentaires de l'écran (recherche
+        // dichotomique, `extra` est trié) : même 1 million de curseurs ne coûtent rien à l'affichage.
+        let (vis_a, vis_b) = match (rows.first(), rows.last()) {
+            (Some(f), Some(l)) => (buf.line_start(f.line), buf.line_end(l.line)),
+            _ => (0, 0),
+        };
+        let lo = buf.extra.partition_point(|s| s.range().1 < vis_a);
+        let hi = buf.extra.partition_point(|s| s.range().0 <= vis_b);
+        let vis: Vec<(usize, usize)> = std::iter::once(buf.sel).chain(buf.extra[lo..hi.max(lo)].iter().copied()).map(Sel::range).collect();
         // Mot sélectionné : ses autres occurrences visibles sont surlignées (« smart highlighting »).
-        let smart = (sb > sa && sb - sa <= 200).then(|| buf.slice(sa, sb)).filter(|w| w.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        let smart = (buf.extra.is_empty() && sb > sa && sb - sa <= 200)
+            .then(|| buf.slice(sa, sb))
+            .filter(|w| w.chars().all(|c| c.is_alphanumeric() || c == '_'));
 
         for rw in &rows {
             let ls = buf.line_start(rw.line);
             let n = rw.text.chars().count();
             let row_rect = Rect::from_min_size(pos2(text_rect.left(), rw.y), vec2(text_rect.width(), row_h));
-            if rw.line == caret_line && sa == sb {
+            if rw.line == caret_line && sa == sb && buf.extra.is_empty() {
                 text_painter.rect_filled(row_rect, 0.0, line_bg);
             }
             let x_of = |dcol: usize| rw.x + rw.galley.pos_from_cursor(CCursor::new(dcol.saturating_sub(rw.d0))).min.x;
@@ -406,9 +454,11 @@ impl View {
                 }
                 text_painter.rect_filled(r, 0.0, color);
             };
-            if sb > sa && sb >= ls && sa <= ls + n {
-                let ends_after = sb > ls + n && row_end_d >= dwidth(rw.text.chars());
-                paint_range(sa.max(ls), sb.min(ls + n), sel_color, ends_after);
+            for &(sa, sb) in &vis {
+                if sb > sa && sb >= ls && sa <= ls + n {
+                    let ends_after = sb > ls + n && row_end_d >= dwidth(rw.text.chars());
+                    paint_range(sa.max(ls), sb.min(ls + n), sel_color, ends_after);
+                }
             }
             if let Some(w) = &smart {
                 let wl = w.chars().count();
@@ -430,6 +480,7 @@ impl View {
 
         // Accolade/parenthèse correspondante.
         if sa == sb
+            && buf.extra.is_empty()
             && let Some((p, q)) = matching_brace(buf, buf.sel.head)
         {
             for pos in [p, q] {
@@ -445,15 +496,18 @@ impl View {
             }
         }
 
-        // Curseur clignotant.
+        // Curseurs clignotants (le premier est le principal : il porte l'IME).
         let mut caret_rect = None;
-        let (cr, ccol, cd0) = caret_row;
-        if let Some(rw) = rows.iter().find(|rw| rw.row == cr) {
-            let x = rw.x + rw.galley.pos_from_cursor(CCursor::new(ccol + cd0 - rw.d0)).min.x;
-            let r = Rect::from_min_size(pos2(x - 1.0, rw.y), vec2(2.0, row_h));
-            caret_rect = Some(r);
-            if focused && ((now - self.blink) % 1.06) < 0.53 {
-                text_painter.rect_filled(r, 0.0, fg);
+        let heads = std::iter::once(buf.sel.head).chain(buf.extra[lo..hi.max(lo)].iter().map(|s| s.head));
+        for head in heads {
+            let (cr, ccol, cd0) = self.row_col(buf, head);
+            if let Some(rw) = rows.iter().find(|rw| rw.row == cr) {
+                let x = rw.x + rw.galley.pos_from_cursor(CCursor::new(ccol + cd0 - rw.d0)).min.x;
+                let r = Rect::from_min_size(pos2(x - 1.0, rw.y), vec2(2.0, row_h));
+                caret_rect.get_or_insert(r);
+                if focused && ((now - self.blink) % 1.06) < 0.53 {
+                    text_painter.rect_filled(r, 0.0, fg);
+                }
             }
         }
         if focused {
@@ -518,6 +572,21 @@ impl View {
         self.pos_at_row(buf, row, (x / g.cw).max(0.0).round() as usize)
     }
 
+    /// Ligne et colonne affichée sous la souris, même au-delà de la fin de la ligne.
+    fn hit_col(&self, buf: &Buffer, p: Pos2, rows: &[Row], g: &Geo) -> (usize, usize) {
+        let r = ((p.y - g.y0) / g.row_h).floor();
+        let row = if r < 0.0 { g.first.saturating_sub((-r) as usize) } else { g.first + r as usize };
+        let row = row.min(g.total.saturating_sub(1));
+        match rows.iter().find(|rw| rw.row == row) {
+            Some(rw) => (rw.line, rw.d0 + ((p.x - rw.x) / g.cw).max(0.0).round() as usize),
+            None => {
+                let pos = self.hit(buf, p, rows, g);
+                let l = buf.line_of(pos);
+                (l, dcol_of(&buf.line_text(l), pos - buf.line_start(l)))
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_rows(
         &mut self, ui: &egui::Ui, buf: &Buffer, first: usize, count: usize, y0: f32, row_h: f32, cw: f32, font: &FontId, fg: Color32,
@@ -562,34 +631,80 @@ impl View {
         let events = ui.input(|i| i.events.clone());
         let mut edited = false;
         let mut moved = false;
+        let pairs = self.pairs;
         for ev in events {
             match ev {
                 Event::Text(t) if !t.is_empty() && t != "\n" && t != "\r" && t != "\t" => {
-                    buf.type_text(&t, self.pairs);
+                    buf.each_sel(|b, _| b.type_text(&t, pairs));
                     edited = true;
                 }
                 Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty() && t != "\n" && t != "\r" => {
-                    buf.insert(&t);
+                    buf.each_sel(|b, _| b.insert(&t));
                     edited = true;
                 }
                 Event::Paste(t) => {
-                    buf.insert(&crate::doc::normalize_eol(&t));
+                    let t = crate::doc::normalize_eol(&t);
+                    // Autant de lignes que de curseurs : une ligne par curseur (comme Sublime/VS Code).
+                    let parts: Vec<&str> = t.strip_suffix('\n').unwrap_or(&t).split('\n').collect();
+                    if !buf.extra.is_empty() && parts.len() == buf.extra.len() + 1 {
+                        buf.each_sel(|b, i| b.insert(parts[i]));
+                    } else {
+                        buf.each_sel(|b, _| b.insert(&t));
+                    }
                     edited = true;
                 }
                 Event::Copy => {
-                    if !buf.sel.is_empty() {
-                        ui.ctx().copy_text(buf.selected());
+                    let t = buf.copy_text();
+                    if !t.is_empty() {
+                        ui.ctx().copy_text(t);
                     }
                 }
                 Event::Cut => {
-                    if !buf.sel.is_empty() {
-                        ui.ctx().copy_text(buf.selected());
-                        buf.insert("");
+                    let t = buf.copy_text();
+                    if !t.is_empty() {
+                        ui.ctx().copy_text(t);
+                        buf.each_sel(|b, _| b.insert(""));
                         edited = true;
                     }
                 }
+                Event::Key { key, pressed: true, modifiers: m, .. }
+                    if m.alt && m.shift && matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) =>
+                {
+                    // Sélection en colonne au clavier.
+                    let (anchor, mut h) = self.col.unwrap_or_else(|| {
+                        let l = buf.line_of(buf.sel.head);
+                        let c = dcol_of(&buf.line_text(l), buf.sel.head - buf.line_start(l));
+                        ((l, c), (l, c))
+                    });
+                    match key {
+                        Key::ArrowUp => h.0 = h.0.saturating_sub(1),
+                        Key::ArrowDown => h.0 = (h.0 + 1).min(buf.rope.len_lines() - 1),
+                        Key::ArrowLeft => h.1 = h.1.saturating_sub(1),
+                        _ => h.1 += 1,
+                    }
+                    column_select(buf, anchor, h);
+                    self.col = Some((anchor, h));
+                    moved = true;
+                }
+                // Les touches de modification seules (Alt, Maj…) ne sont pas des commandes.
+                Event::Key {
+                    key: Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight,
+                    ..
+                } => {}
                 Event::Key { key, pressed: true, modifiers: m, .. } => {
-                    let (e, mv) = self.key(buf, key, m, page);
+                    self.col = None;
+                    let global = m.command && matches!(key, Key::A | Key::Z | Key::Y | Key::ArrowUp | Key::ArrowDown);
+                    let (e, mv) = if global || buf.extra.is_empty() {
+                        self.key(buf, key, m, page)
+                    } else {
+                        let mut r = (false, false);
+                        buf.each_sel(|b, _| {
+                            self.want_col = None;
+                            let x = self.key(b, key, m, page);
+                            r = (r.0 | x.0, r.1 | x.1);
+                        });
+                        r
+                    };
                     edited |= e;
                     moved |= mv;
                 }
@@ -673,7 +788,10 @@ impl View {
                 set_head(buf, p);
                 self.want_col = None;
             }
-            Key::A if ctrl => buf.sel = Sel { anchor: 0, head: buf.len() },
+            Key::A if ctrl => {
+                buf.extra.clear();
+                buf.sel = Sel { anchor: 0, head: buf.len() };
+            }
             Key::Z if ctrl && shift => {
                 buf.redo();
                 return (true, true);
@@ -701,7 +819,19 @@ impl View {
                 let l = buf.line_of(a);
                 let indent: String = buf.line_text(l).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
                 let indent: String = indent.chars().take(a - buf.line_start(l)).collect();
-                buf.insert(&format!("\n{indent}"));
+                let prev = a.checked_sub(1).and_then(|i| buf.rope.get_char(i));
+                let next = buf.rope.get_char(b);
+                if matches!(prev, Some('{' | '[' | '(')) {
+                    // Après une ouvrante : un niveau de plus ; entre `{}` la fermante descend d'une ligne.
+                    let unit = if indent.contains(' ') { "    " } else { "\t" };
+                    let inner = format!("\n{indent}{unit}");
+                    let pair = matches!((prev, next), (Some('{'), Some('}')) | (Some('['), Some(']')) | (Some('('), Some(')')));
+                    let text = if pair { format!("{inner}\n{indent}") } else { inner.clone() };
+                    let caret = a + inner.chars().count();
+                    buf.replace(a, b, &text, Sel::caret(caret));
+                } else {
+                    buf.insert(&format!("\n{indent}"));
+                }
                 return (true, true);
             }
             Key::Tab if shift => {

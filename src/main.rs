@@ -27,13 +27,14 @@ use std::sync::Arc;
 use syntect::highlighting::Theme;
 use syntect::parsing::SyntaxSet;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
     New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab,
     Find, Replace, FindNext, FindPrev, GoTo, Undo, Redo, SelectAll,
     Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower, TitleCase, InvertCase, TrimTrailing,
     Lines(ops::LineOp),
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
+    SelectNext, SelectAllOcc, CursorUp, CursorDown,
     Palette, GoAnything, Escape,
 }
 
@@ -44,7 +45,7 @@ impl Cmd {
         let mut v = vec![
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
-            TitleCase, InvertCase, TrimTrailing,
+            TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
         v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
@@ -91,6 +92,10 @@ impl Cmd {
             ToggleWrap => "Retour automatique à la ligne",
             ToggleLineNumbers => "Numéros de ligne",
             ToggleAutoClose => "Fermeture automatique des parenthèses et guillemets",
+            SelectNext => "Ajouter l'occurrence suivante à la sélection",
+            SelectAllOcc => "Sélectionner toutes les occurrences",
+            CursorUp => "Ajouter un curseur au-dessus",
+            CursorDown => "Ajouter un curseur en dessous",
             Palette => "Palette de commandes…",
             Escape => "Fermer le dialogue",
         }
@@ -121,11 +126,15 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::J, Cmd::Lines(ops::LineOp::Join)),
     (CTRL, Key::F, Cmd::Find),
     (CTRL, Key::H, Cmd::Replace),
+    (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
     (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
     (Modifiers::NONE, Key::F3, Cmd::FindNext),
     (CTRL, Key::G, Cmd::GoTo),
+    (CTRL_SHIFT, Key::D, Cmd::SelectNext),
     (CTRL, Key::D, Cmd::Duplicate),
     (CTRL_SHIFT, Key::L, Cmd::DeleteLine),
+    (CTRL_ALT, Key::ArrowUp, Cmd::CursorUp),
+    (CTRL_ALT, Key::ArrowDown, Cmd::CursorDown),
     (CTRL_SHIFT, Key::ArrowUp, Cmd::MoveUp),
     (CTRL_SHIFT, Key::ArrowDown, Cmd::MoveDown),
     (CTRL, Key::Q, Cmd::Comment),
@@ -214,7 +223,7 @@ enum PalItem {
 }
 
 #[derive(Clone, Copy)]
-enum FindAct { Next, Prev, Count, Replace, ReplaceAll, ReplaceAllDocs }
+enum FindAct { Next, Prev, Count, SelectAll, Replace, ReplaceAll, ReplaceAllDocs }
 
 struct App {
     docs: Vec<Document>,
@@ -595,6 +604,12 @@ impl App {
                 let n = re.find_iter(&d.search_text()).count();
                 self.status = format!("{n} occurrence(s)");
             }
+            FindAct::SelectAll => {
+                let text = d.search_text();
+                let n = select_matches(d, re.find_iter(&text).map(|m| (m.start(), m.end())));
+                self.status = format!("{n} occurrence(s) sélectionnée(s)");
+                self.focus_editor(ctx);
+            }
             FindAct::Replace => {
                 // Remplace l'occurrence sélectionnée (si c'en est une), puis passe à la suivante.
                 let (a, b) = d.buf.sel.range();
@@ -698,6 +713,7 @@ impl App {
             Cmd::GoTo => self.goto = Some(String::new()),
             Cmd::Undo | Cmd::Redo | Cmd::SelectAll => {
                 let d = self.doc_mut();
+                d.buf.extra.clear();
                 match cmd {
                     Cmd::Undo => d.buf.undo(),
                     Cmd::Redo => d.buf.redo(),
@@ -743,10 +759,67 @@ impl App {
             Cmd::ZoomIn => self.cfg.font_size = (self.cfg.font_size + 1.0).min(72.0),
             Cmd::ZoomOut => self.cfg.font_size = (self.cfg.font_size - 1.0).max(6.0),
             Cmd::ZoomReset => self.cfg.font_size = 14.0,
-            Cmd::Escape => {
-                if self.find.open || self.goto.is_some() || self.palette.open {
-                    self.focus_editor(ctx);
+            Cmd::SelectNext => {
+                let d = self.doc_mut();
+                let (a, b) = d.buf.sel.range();
+                if a == b {
+                    let (wa, wb) = d.buf.word_at(a);
+                    d.buf.sel = Sel { anchor: wa, head: wb };
+                } else {
+                    let needle = d.buf.slice(a, b);
+                    let text = d.search_text();
+                    let from = d.buf.rope.char_to_byte(d.buf.sels().last().map_or(b, |s| s.range().1));
+                    let hit = text[from..].find(&needle).map(|i| i + from).or_else(|| text.find(&needle));
+                    if let Some(x) = hit {
+                        let ca = d.buf.rope.byte_to_char(x);
+                        let new = Sel { anchor: ca, head: ca + needle.chars().count() };
+                        if !d.buf.sels().iter().any(|s| s.range() == new.range()) {
+                            let old = d.buf.sel;
+                            d.buf.extra.push(old);
+                            d.buf.sel = new;
+                            d.buf.normalize_sels();
+                        }
+                    }
                 }
+                d.view.scroll_to_caret = true;
+                self.focus_editor(ctx);
+            }
+            Cmd::SelectAllOcc => {
+                let d = self.doc_mut();
+                let (mut a, mut b) = d.buf.sel.range();
+                if a == b {
+                    (a, b) = d.buf.word_at(a);
+                }
+                if a < b {
+                    let needle = d.buf.slice(a, b);
+                    let text = d.search_text();
+                    let n = select_matches(d, text.match_indices(needle.as_str()).map(|(i, m)| (i, i + m.len())));
+                    self.status = format!("{n} occurrence(s) sélectionnée(s)");
+                }
+                self.focus_editor(ctx);
+            }
+            Cmd::CursorUp | Cmd::CursorDown => {
+                let d = self.doc_mut();
+                let up = cmd == Cmd::CursorUp;
+                let sels = d.buf.sels();
+                let s = if up { sels[0] } else { sels[sels.len() - 1] };
+                let l = d.buf.line_of(s.head);
+                let target = if up { l.checked_sub(1) } else { (l + 1 < d.buf.rope.len_lines()).then_some(l + 1) };
+                if let Some(t) = target {
+                    let col = editor::dcol_of(&d.buf.line_text(l), s.head - d.buf.line_start(l));
+                    let p = d.buf.line_start(t) + editor::char_of_dcol(&d.buf.line_text(t), col);
+                    let old = d.buf.sel;
+                    d.buf.extra.push(old);
+                    d.buf.sel = Sel::caret(p);
+                    d.buf.normalize_sels();
+                    d.view.scroll_to_caret = true;
+                }
+                self.focus_editor(ctx);
+            }
+            Cmd::Escape => {
+                self.doc_mut().buf.extra.clear();
+                // egui retire le focus sur Échap : on le rend à l'éditeur.
+                self.focus_editor(ctx);
                 self.find.open = false;
                 self.palette.open = false;
                 self.goto = None;
@@ -817,6 +890,13 @@ impl App {
                 item(ui, Cmd::MoveDown, cmds);
                 ui.separator();
                 item(ui, Cmd::Comment, cmds);
+                ui.menu_button("Multi-curseur", |ui| {
+                    for c in [Cmd::SelectNext, Cmd::SelectAllOcc, Cmd::CursorUp, Cmd::CursorDown] {
+                        item(ui, c, cmds);
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Ctrl+clic : ajouter un curseur\nAlt+glisser ou Alt+Maj+flèches : sélection en colonne\nÉchap : revenir à un seul curseur").small().weak());
+                });
                 ui.menu_button("Casse", |ui| {
                     for c in [Cmd::Upper, Cmd::Lower, Cmd::TitleCase, Cmd::InvertCase] {
                         item(ui, c, cmds);
@@ -981,12 +1061,15 @@ impl App {
         let sel_lines = b.line_of(sb) - b.line_of(sa) + 1;
         let size = format!("{} lignes · {}", b.rope.len_lines(), human_size(b.rope.len_bytes()));
         let b_lines = b.rope.len_lines();
+        let cursors = b.extra.len() + 1;
         let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
         let weak = |t: String| RichText::new(t).color(pal.muted).size(12.5);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             ui.label(weak(format!("Ln {}, Col {}", line + 1, col)));
-            if sb > sa {
+            if cursors > 1 {
+                ui.label(weak(format!("{cursors} curseurs")));
+            } else if sb > sa {
                 ui.label(weak(format!("{} sélectionné(s), {sel_lines} ligne(s)", sb - sa)));
             }
             ui.label(weak(size));
@@ -1193,6 +1276,9 @@ impl App {
                 if ui.button("Compter").clicked() {
                     act = Some(FindAct::Count);
                 }
+                if ui.button("Tout sélectionner").on_hover_text("Un curseur par occurrence (multi-curseur)").clicked() {
+                    act = Some(FindAct::SelectAll);
+                }
             });
             if f.replace {
                 ui.horizontal(|ui| {
@@ -1327,6 +1413,22 @@ impl eframe::App for App {
     }
 }
 
+/// Remplace les sélections par les correspondances (octets dans le texte) ; renvoie leur nombre.
+fn select_matches(d: &mut Document, matches: impl Iterator<Item = (usize, usize)>) -> usize {
+    let prim = d.buf.sel.head;
+    let r = &d.buf.rope;
+    let sels: Vec<Sel> = matches.take(1_000_000).map(|(a, b)| Sel { anchor: r.byte_to_char(a), head: r.byte_to_char(b) }).collect();
+    let n = sels.len();
+    if n > 0 {
+        let pi = sels.iter().position(|s| s.range().1 >= prim).unwrap_or(0);
+        let mut sels = sels;
+        d.buf.sel = sels.remove(pi);
+        d.buf.extra = sels;
+        d.view.scroll_to_caret = true;
+    }
+    n
+}
+
 fn format_shortcut(m: Modifiers, k: Key) -> String {
     let mut s = String::new();
     if m.command || m.ctrl {
@@ -1355,4 +1457,20 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Notefast++", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// egui ignore Maj/Alt en trop : un raccourci doit précéder ses variantes moins spécifiques.
+    #[test]
+    fn shortcuts_most_specific_first() {
+        for (i, &(m1, k1, c1)) in SHORTCUTS.iter().enumerate() {
+            for &(m2, k2, c2) in &SHORTCUTS[i + 1..] {
+                let more_specific = k1 == k2 && m1 != m2 && m2.command == m1.command && (!m1.shift || m2.shift) && (!m1.alt || m2.alt);
+                assert!(!more_specific, "{c2:?} ({m2:?}) doit précéder {c1:?} ({m1:?})");
+            }
+        }
+    }
 }
