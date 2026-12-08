@@ -10,17 +10,18 @@ mod doc;
 mod editor;
 mod highlight;
 mod ops;
+mod theme;
 
 use buffer::Sel;
 use doc::{Document, Encoding, Eol};
 use eframe::egui::{
-    self, Button, CentralPanel, Color32, Id, Key, KeyboardShortcut, Modifiers, Panel, RichText, ScrollArea, TextEdit, ViewportCommand,
+    self, Button, CentralPanel, FontId, Id, Key, KeyboardShortcut, Modifiers, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, ViewportCommand, pos2, vec2,
 };
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use syntect::highlighting::{Theme, ThemeSet};
+use syntect::highlighting::Theme;
 use syntect::parsing::SyntaxSet;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -78,12 +79,12 @@ struct Config {
     font_size: f32,
     wrap: bool,
     line_numbers: bool,
-    dark: bool,
+    theme: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { files: vec![], active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, dark: true }
+        Self { files: vec![], active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into() }
     }
 }
 
@@ -114,8 +115,9 @@ struct App {
     next_untitled: usize,
     cfg: Config,
     syntaxes: Arc<SyntaxSet>,
-    dark_theme: Arc<Theme>,
-    light_theme: Arc<Theme>,
+    themes: theme::Themes,
+    /// Thème appliqué à l'interface (on ne recalcule les visuels egui qu'au changement).
+    applied: Option<(Arc<Theme>, theme::Palette)>,
     langs: Vec<String>,
     find: Find,
     goto: Option<String>,
@@ -157,7 +159,7 @@ impl App {
         let mut langs: Vec<String> = syntaxes.syntaxes().iter().map(|s| s.name.clone()).collect();
         langs.sort_by_key(|l| l.to_lowercase());
         langs.dedup();
-        let mut themes = ThemeSet::load_defaults().themes;
+        theme::install_fonts(&cc.egui_ctx);
         let mut app = Self {
             docs: vec![],
             active: 0,
@@ -165,8 +167,8 @@ impl App {
             next_untitled: 1,
             cfg,
             syntaxes: Arc::new(syntaxes),
-            dark_theme: Arc::new(themes.remove("base16-ocean.dark").unwrap()),
-            light_theme: Arc::new(themes.remove("InspiredGitHub").unwrap()),
+            themes: theme::Themes::new(),
+            applied: None,
             langs,
             find: Find::default(),
             goto: None,
@@ -598,7 +600,16 @@ impl App {
             ui.menu_button("Affichage", |ui| {
                 ui.checkbox(&mut self.cfg.wrap, "Retour automatique à la ligne");
                 ui.checkbox(&mut self.cfg.line_numbers, "Numéros de ligne");
-                ui.checkbox(&mut self.cfg.dark, "Thème sombre");
+                ui.menu_button("Thème", |ui| {
+                    for (i, (name, _)) in theme::THEMES.iter().enumerate() {
+                        if i == 0 || i == theme::FIRST_LIGHT {
+                            ui.label(RichText::new(if i == 0 { "Sombres" } else { "Clairs" }).small().weak());
+                        }
+                        if ui.radio(self.cfg.theme == *name, *name).clicked() {
+                            self.cfg.theme = (*name).into();
+                        }
+                    }
+                });
                 ui.separator();
                 item(ui, "Zoom +", Cmd::ZoomIn, cmds);
                 item(ui, "Zoom -", Cmd::ZoomOut, cmds);
@@ -637,65 +648,133 @@ impl App {
         });
     }
 
+    fn pal(&self) -> theme::Palette {
+        self.applied.as_ref().unwrap().1
+    }
+
     fn tabs(&mut self, ui: &mut egui::Ui) {
-        let mut close = None;
-        ScrollArea::horizontal().show(ui, |ui| {
+        let pal = self.pal();
+        let (mut close, mut new) = (None, false);
+        ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let font = FontId::proportional(13.5);
+                let pointer = ui.input(|i| i.pointer.hover_pos());
                 for (i, d) in self.docs.iter().enumerate() {
-                    let dirty = d.dirty();
-                    let label = if dirty { format!("{} ●", d.title()) } else { d.title() };
-                    let text = if dirty { RichText::new(label).color(Color32::from_rgb(230, 90, 90)) } else { RichText::new(label) };
-                    let r = ui.selectable_label(i == self.active, text);
-                    let r = match &d.path {
-                        Some(p) => r.on_hover_text(p.display().to_string()),
-                        None => r,
-                    };
-                    if r.clicked() {
-                        self.active = i;
+                    let active = i == self.active;
+                    let color = if active { pal.fg } else { pal.muted };
+                    let galley = ui.painter().layout_no_wrap(d.title(), font.clone(), color);
+                    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 46.0, 32.0), Sense::click());
+                    let p = ui.painter();
+                    let bg = if active { pal.bg } else if r.hovered() { theme::mix(pal.panel, pal.fg, 0.06) } else { pal.panel };
+                    p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, bg);
+                    if active {
+                        p.rect_filled(Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(rect.width() - 12.0, 2.0)), 1.0, pal.accent);
                     }
-                    if r.middle_clicked() || ui.small_button("×").clicked() {
+                    p.galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, color);
+                    let x = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(18.0, 18.0));
+                    let over_x = pointer.is_some_and(|q| x.contains(q));
+                    if d.dirty() && !over_x {
+                        p.circle_filled(x.center(), 4.0, pal.dirty);
+                    } else if active || r.hovered() {
+                        if over_x {
+                            p.rect_filled(x, 4.0, theme::mix(bg, pal.fg, 0.15));
+                        }
+                        let (c, k) = (x.center(), 4.0);
+                        let st = Stroke::new(1.4, if over_x { pal.fg } else { pal.muted });
+                        p.line_segment([c - vec2(k, k), c + vec2(k, k)], st);
+                        p.line_segment([c + vec2(-k, k), c + vec2(k, -k)], st);
+                    }
+                    if r.clicked() {
+                        if over_x { close = Some(i) } else { self.active = i }
+                    }
+                    if r.middle_clicked() {
                         close = Some(i);
                     }
-                    ui.separator();
+                    if let Some(path) = &d.path {
+                        r.on_hover_text(path.display().to_string());
+                    }
                 }
+                let (rect, r) = ui.allocate_exact_size(vec2(30.0, 32.0), Sense::click());
+                if r.hovered() {
+                    ui.painter().rect_filled(rect.shrink(4.0), 5.0, theme::mix(pal.panel, pal.fg, 0.10));
+                }
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(18.0), pal.muted);
+                new = r.on_hover_text("Nouveau (Ctrl+N)").clicked();
+                // Double-clic dans la zone vide de la barre : nouveau document, comme Notepad++.
+                let rest = ui.available_rect_before_wrap();
+                new |= ui.allocate_rect(rest, Sense::click()).double_clicked();
             });
         });
         if let Some(i) = close {
             self.close(i);
         }
+        if new {
+            self.new_doc();
+        }
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        let d = self.doc();
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let d = &self.docs[self.active];
         let b = &d.buf;
         let (sa, sb) = b.sel.range();
         let line = b.line_of(b.sel.head);
+        let col = editor::dcol_of(&b.line_text(line), b.sel.head - b.line_start(line)) + 1;
+        let sel_lines = b.line_of(sb) - b.line_of(sa) + 1;
+        let size = format!("{} lignes · {}", b.rope.len_lines(), human_size(b.rope.len_bytes()));
+        let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
+        let weak = |t: String| RichText::new(t).color(pal.muted).size(12.5);
         ui.horizontal(|ui| {
-            ui.label(&d.lang);
-            ui.separator();
-            ui.label(format!("longueur : {}   lignes : {}", b.rope.len_bytes(), b.rope.len_lines()));
-            ui.separator();
-            ui.label(format!("Ln : {}   Col : {}   Sél : {}", line + 1, b.sel.head - b.line_start(line) + 1, sb - sa));
-            ui.separator();
-            ui.label(d.eol.name());
-            ui.separator();
-            ui.label(d.encoding.name());
-            if let Some(h) = &d.view.hl {
-                let p = h.progress(b.rope.len_lines());
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.label(weak(format!("Ln {}, Col {}", line + 1, col)));
+            if sb > sa {
+                ui.label(weak(format!("{} sélectionné(s), {sel_lines} ligne(s)", sb - sa)));
+            }
+            ui.label(weak(size));
+            if let Some(p) = progress {
                 if p < 1.0 {
-                    ui.separator();
-                    ui.label(RichText::new(format!("coloration {:.0} %", p * 100.0)).weak());
+                    ui.add(egui::ProgressBar::new(p).desired_width(90.0).desired_height(10.0).fill(pal.accent.gamma_multiply(0.7)))
+                        .on_hover_text("Coloration syntaxique en arrière-plan");
                 }
             }
             if !self.status.is_empty() {
-                ui.separator();
-                ui.label(RichText::new(&self.status).strong());
+                ui.label(RichText::new(&self.status).color(pal.accent).size(12.5));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let d = &mut self.docs[self.active];
+                ui.menu_button(weak(d.lang.clone()), |ui| {
+                    ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                        for l in &self.langs {
+                            if ui.radio(d.lang == *l, l.as_str()).clicked() {
+                                d.lang = l.clone();
+                            }
+                        }
+                    });
+                });
+                ui.menu_button(weak(d.encoding.name().into()), |ui| {
+                    for enc in Encoding::ALL {
+                        if ui.radio(d.encoding == enc, enc.name()).clicked() && d.encoding != enc {
+                            d.encoding = enc;
+                            d.buf.mark_dirty();
+                        }
+                    }
+                });
+                ui.menu_button(weak(d.eol.name().into()), |ui| {
+                    for eol in Eol::ALL {
+                        if ui.radio(d.eol == eol, eol.name()).clicked() && d.eol != eol {
+                            d.eol = eol;
+                            d.buf.mark_dirty();
+                        }
+                    }
+                });
+                ui.label(weak(format!("{:.0} %", self.cfg.font_size / 14.0 * 100.0)));
+            });
         });
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
-        let theme = if self.cfg.dark { self.dark_theme.clone() } else { self.light_theme.clone() };
+        let theme = self.applied.as_ref().unwrap().0.clone();
         let d = &mut self.docs[self.active];
         let id = editor_id(d.uid);
         // Changement d'onglet (clic, Ctrl+Tab, Ctrl+N…) : on peut taper tout de suite.
@@ -804,7 +883,12 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        ctx.set_theme(if self.cfg.dark { egui::Theme::Dark } else { egui::Theme::Light });
+        let th = self.themes.get(&self.cfg.theme);
+        if !self.applied.as_ref().is_some_and(|a| Arc::ptr_eq(&a.0, &th)) {
+            let pal = theme::Palette::of(&th);
+            theme::apply(&ctx, &pal);
+            self.applied = Some((th, pal));
+        }
 
         // Raccourcis consommés AVANT que l'éditeur ne voie les touches, et exécutés tout de suite
         // pour que le focus (ex. champ Rechercher) change avant que l'éditeur ne lise la frappe.
@@ -825,9 +909,11 @@ impl eframe::App for App {
             self.open_path(p);
         }
 
-        Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &mut cmds));
-        Panel::top("tabs").show(ui, |ui| self.tabs(ui));
-        Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let pal = self.pal();
+        let bar = |m: egui::Margin| egui::Frame::NONE.fill(pal.panel).inner_margin(m);
+        Panel::top("menu").frame(bar(egui::Margin::symmetric(6, 3))).show_separator_line(false).show(ui, |ui| self.menu_bar(ui, &mut cmds));
+        Panel::top("tabs").frame(bar(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.tabs(ui));
+        Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 4))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
         CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
         self.windows(&ctx);
 
@@ -853,6 +939,14 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
         }
+    }
+}
+
+fn human_size(n: usize) -> String {
+    match n {
+        0..1024 => format!("{n} o"),
+        1024..1_048_576 => format!("{:.1} Ko", n as f64 / 1024.0),
+        _ => format!("{:.1} Mo", n as f64 / 1_048_576.0),
     }
 }
 

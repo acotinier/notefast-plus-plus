@@ -26,7 +26,7 @@ pub fn dwidth(s: impl Iterator<Item = char>) -> usize {
 }
 
 /// Colonne affichée du caractère `idx` de la ligne.
-fn dcol_of(line: &str, idx: usize) -> usize {
+pub fn dcol_of(line: &str, idx: usize) -> usize {
     dwidth(line.chars().take(idx))
 }
 
@@ -308,8 +308,10 @@ impl View {
         let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
         let gutter_rect = Rect::from_min_max(full.min, pos2(text_rect.left(), text_rect.bottom()));
         if let Some(p) = pointer.filter(|_| pressed) {
-            let in_text = text_rect.contains(p);
-            let in_gutter = gutter_rect.contains(p);
+            // rect_contains_pointer tient compte des calques : un clic sur un menu ou une fenêtre
+            // posée au-dessus de l'éditeur ne le traverse pas.
+            let in_text = text_rect.contains(p) && ui.rect_contains_pointer(text_rect);
+            let in_gutter = gutter_rect.contains(p) && ui.rect_contains_pointer(gutter_rect);
             if in_text || in_gutter {
                 ui.memory_mut(|m| m.request_focus(id));
                 self.blink = now;
