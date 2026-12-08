@@ -19,6 +19,9 @@ use eframe::egui::{
 };
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use syntect::highlighting::Theme;
@@ -73,7 +76,9 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
-    files: Vec<PathBuf>,
+    docs: Vec<SessDoc>,
+    /// Comme Notepad++ : fermer sans rien demander, les documents non enregistrés sont restaurés.
+    hot_exit: bool,
     active: usize,
     recent: Vec<PathBuf>,
     font_size: f32,
@@ -84,13 +89,30 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { files: vec![], active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into() }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into() }
     }
 }
 
-fn config_path() -> PathBuf {
+/// Un onglet de la session. `backup` : copie du contenu non enregistré (UTF-8, `\n`).
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct SessDoc {
+    path: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    untitled: usize,
+    lang: String,
+    caret: usize,
+    encoding: Encoding,
+    eol: Eol,
+}
+
+fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    base.join("Notefast++").join("session.json")
+    base.join("Notefast++")
+}
+
+fn config_path() -> PathBuf {
+    data_dir().join("session.json")
 }
 
 #[derive(Default)]
@@ -125,6 +147,13 @@ struct App {
     closed: Vec<PathBuf>,
     title: String,
     shown_uid: u64,
+    /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
+    backed: HashMap<u64, u64>,
+    saver: Option<std::thread::JoinHandle<()>>,
+    session_sig: u64,
+    last_backup: f64,
+    last_disk_check: f64,
+    was_focused: bool,
 }
 
 fn editor_id(uid: u64) -> Id {
@@ -176,13 +205,20 @@ impl App {
             closed: vec![],
             title: String::new(),
             shown_uid: 0,
+            backed: HashMap::new(),
+            saver: None,
+            session_sig: 0,
+            last_backup: 0.0,
+            last_disk_check: 0.0,
+            was_focused: true,
         };
         let active = app.cfg.active;
-        let mut files = std::mem::take(&mut app.cfg.files);
-        files.retain(|p| p.exists());
-        let restored = files.len();
+        for sd in std::mem::take(&mut app.cfg.docs) {
+            app.restore_doc(sd);
+        }
+        let restored = app.docs.len();
         let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-        for p in files.iter().chain(&args) {
+        for p in &args {
             app.open_path(p);
         }
         if app.docs.is_empty() {
@@ -191,6 +227,118 @@ impl App {
             app.active = active.min(restored.saturating_sub(1));
         }
         app
+    }
+
+    fn restore_doc(&mut self, sd: SessDoc) {
+        let uid = self.next_uid;
+        let doc = match &sd.backup {
+            Some(b) => Document::restore(uid, sd.untitled, sd.path.clone(), b, sd.encoding, sd.eol).ok(),
+            None => sd.path.as_deref().filter(|p| p.exists()).and_then(|p| Document::load(uid, p).ok()),
+        };
+        let Some(mut d) = doc else { return };
+        self.next_uid += 1;
+        self.next_untitled = self.next_untitled.max(sd.untitled + 1);
+        d.lang = match (&d.path, sd.lang.is_empty()) {
+            (Some(p), true) => self.detect_lang(p, &d.buf.line_text(0)),
+            _ => sd.lang,
+        };
+        d.buf.sel = Sel::caret(sd.caret.min(d.buf.len()));
+        d.view.scroll_to_caret = true;
+        self.docs.push(d);
+    }
+
+    /// Enregistre la session (onglets, réglages) et les copies de secours des documents non
+    /// enregistrés. Écriture dans un thread (la rope se clone en O(1)) ; `wait` à la fermeture.
+    fn save_session(&mut self, wait: bool) {
+        if let Some(h) = self.saver.take() {
+            if wait {
+                let _ = h.join();
+            } else if !h.is_finished() {
+                self.saver = Some(h);
+                return;
+            }
+        }
+        let dir = data_dir().join("backup");
+        let (mut jobs, mut keep, mut docs, mut active) = (vec![], HashSet::new(), vec![], 0);
+        for (i, d) in self.docs.iter().enumerate() {
+            let backup = (self.cfg.hot_exit && d.dirty()).then(|| dir.join(format!("{}.txt", d.uid)));
+            if d.path.is_none() && backup.is_none() {
+                continue;
+            }
+            if let Some(b) = &backup {
+                keep.insert(b.clone());
+                if self.backed.insert(d.uid, d.buf.version) != Some(d.buf.version) {
+                    jobs.push((b.clone(), d.buf.rope.clone()));
+                }
+            }
+            if i <= self.active {
+                active = docs.len();
+            }
+            let (untitled, lang, caret) = (d.untitled, d.lang.clone(), d.buf.sel.head);
+            docs.push(SessDoc { path: d.path.clone(), backup, untitled, lang, caret, encoding: d.encoding, eol: d.eol });
+        }
+        self.cfg.docs = docs;
+        self.cfg.active = active;
+        let json = serde_json::to_vec_pretty(&self.cfg).unwrap();
+        self.cfg.docs.clear();
+        let task = move || {
+            let _ = std::fs::create_dir_all(&dir);
+            for (p, rope) in jobs {
+                if let Ok(f) = std::fs::File::create(&p) {
+                    let mut w = std::io::BufWriter::new(f);
+                    for c in rope.chunks() {
+                        let _ = w.write_all(c.as_bytes());
+                    }
+                }
+            }
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if !keep.contains(&e.path()) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+            // Écriture atomique : un plantage pendant l'écriture ne corrompt pas la session.
+            let p = config_path();
+            let tmp = p.with_extension("tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &p);
+            }
+        };
+        if wait {
+            task();
+        } else {
+            self.saver = Some(std::thread::spawn(task));
+        }
+    }
+
+    /// Fichiers modifiés par un autre programme : rechargés si intacts ici, sinon on demande.
+    fn check_disk(&mut self) {
+        for i in 0..self.docs.len() {
+            if !self.docs[i].changed_on_disk() {
+                continue;
+            }
+            let p = self.docs[i].path.clone().unwrap();
+            if !p.exists() {
+                let d = &mut self.docs[i];
+                d.mtime = None; // on ne prévient qu'une fois
+                d.buf.mark_dirty();
+                self.status = format!("« {} » a été supprimé ou déplacé par un autre programme", d.title());
+                continue;
+            }
+            let reload = !self.docs[i].dirty() || {
+                self.active = i;
+                let msg = format!("« {} » a été modifié par un autre programme.\n\nRecharger ? Vos modifications seront remplacées (Ctrl+Z pour revenir).", p.display());
+                ask("Fichier modifié", &msg, MessageButtons::YesNo) == MessageDialogResult::Yes
+            };
+            let d = &mut self.docs[i];
+            if !reload {
+                d.mtime = doc::mtime(&p);
+                continue;
+            }
+            self.status = match d.reload() {
+                Ok(()) => format!("Rechargé : {} (modifié par un autre programme)", d.title()),
+                Err(e) => format!("Rechargement impossible : {e}"),
+            };
+        }
     }
 
     fn doc(&self) -> &Document {
@@ -315,14 +463,6 @@ impl App {
         true
     }
 
-    fn save_config(&mut self) {
-        self.cfg.files = self.docs.iter().filter_map(|d| d.path.clone()).collect();
-        self.cfg.active = self.docs[..=self.active].iter().filter(|d| d.path.is_some()).count().saturating_sub(1);
-        let p = config_path();
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, serde_json::to_vec_pretty(&self.cfg).unwrap());
-    }
-
     /// Opération sur les lignes de la sélection (Ctrl+D, Ctrl+Q…).
     fn lines_op(&mut self, ctx: &egui::Context, f: impl FnOnce(&str, (usize, usize)) -> (String, (usize, usize))) {
         let d = self.doc_mut();
@@ -428,16 +568,12 @@ impl App {
             }
             Cmd::Reload => {
                 let d = self.doc();
-                if let Some(p) = d.path.clone() {
-                    if d.dirty() && ask("Recharger", "Perdre les modifications et recharger depuis le disque ?", MessageButtons::YesNo) != MessageDialogResult::Yes {
+                if d.path.is_some() {
+                    if d.dirty() && ask("Recharger", "Remplacer vos modifications par le contenu du disque ? (Ctrl+Z pour revenir)", MessageButtons::YesNo) != MessageDialogResult::Yes {
                         return;
                     }
-                    match Document::load(d.uid, &p) {
-                        Ok(mut n) => {
-                            n.lang = d.lang.clone();
-                            self.docs[self.active] = n;
-                        }
-                        Err(e) => self.status = format!("Rechargement impossible : {e}"),
+                    if let Err(e) = self.doc_mut().reload() {
+                        self.status = format!("Rechargement impossible : {e}");
                     }
                 }
             }
@@ -614,6 +750,10 @@ impl App {
                 item(ui, "Zoom +", Cmd::ZoomIn, cmds);
                 item(ui, "Zoom -", Cmd::ZoomOut, cmds);
                 item(ui, "Zoom par défaut", Cmd::ZoomReset, cmds);
+            });
+            ui.menu_button("Paramètres", |ui| {
+                ui.checkbox(&mut self.cfg.hot_exit, "Mémoriser les documents non enregistrés")
+                    .on_hover_text("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage.");
             });
             ui.menu_button("Encodage", |ui| {
                 let d = &mut self.docs[self.active];
@@ -931,10 +1071,33 @@ impl eframe::App for App {
             self.title = title;
         }
 
+        // Surveillance des fichiers : au retour dans la fenêtre, puis toutes les 2 s.
+        let (now, focused) = ctx.input(|i| (i.time, i.focused));
+        if focused && (!self.was_focused || now - self.last_disk_check > 2.0) {
+            self.last_disk_check = now;
+            self.check_disk();
+        }
+        self.was_focused = focused;
+        // Sauvegarde de secours périodique, seulement si quelque chose a changé.
+        if now - self.last_backup > 5.0 {
+            self.last_backup = now;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (self.active, self.cfg.hot_exit).hash(&mut h);
+            for d in &self.docs {
+                (d.uid, d.buf.version, d.dirty(), &d.path, &d.lang).hash(&mut h);
+            }
+            let sig = h.finish();
+            if sig != self.session_sig {
+                self.session_sig = sig;
+                self.save_session(false);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+
         if ctx.input(|i| i.viewport().close_requested()) {
-            let ok = (0..self.docs.len()).all(|i| self.confirm_close(i));
+            let ok = self.cfg.hot_exit || (0..self.docs.len()).all(|i| self.confirm_close(i));
             if ok {
-                self.save_config();
+                self.save_session(true);
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }

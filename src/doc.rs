@@ -2,13 +2,15 @@
 //! Le buffer en mémoire est toujours en `\n` ; l'EOL et l'encodage d'origine sont réappliqués à l'écriture.
 
 use encoding_rs::WINDOWS_1252;
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, Sel};
 use crate::editor::View;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Encoding {
+    #[default]
     Utf8,
     Utf8Bom,
     Utf16Le,
@@ -29,8 +31,9 @@ impl Encoding {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Eol {
+    #[default]
     Crlf,
     Lf,
     Cr,
@@ -74,20 +77,57 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
 }
 
 /// Erreur si un caractère n'existe pas en ANSI (on refuse plutôt que de corrompre le fichier).
+#[cfg(test)]
 pub fn encode(text: &str, enc: Encoding) -> Result<Vec<u8>, String> {
-    Ok(match enc {
-        Encoding::Utf8 => text.as_bytes().to_vec(),
-        Encoding::Utf8Bom => [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat(),
-        Encoding::Utf16Le => [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
-        Encoding::Utf16Be => [0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
+    let mut out = bom(enc).to_vec();
+    encode_into(text, enc, &mut out)?;
+    Ok(out)
+}
+
+fn bom(enc: Encoding) -> &'static [u8] {
+    match enc {
+        Encoding::Utf8Bom => b"\xEF\xBB\xBF",
+        Encoding::Utf16Le => b"\xFF\xFE",
+        Encoding::Utf16Be => b"\xFE\xFF",
+        Encoding::Utf8 | Encoding::Ansi => b"",
+    }
+}
+
+/// Ajoute `text` encodé (sans BOM) à `out`.
+fn encode_into(text: &str, enc: Encoding, out: &mut Vec<u8>) -> Result<(), String> {
+    match enc {
+        Encoding::Utf8 | Encoding::Utf8Bom => out.extend_from_slice(text.as_bytes()),
+        Encoding::Utf16Le => out.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
+        Encoding::Utf16Be => out.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
         Encoding::Ansi => {
             let (bytes, _, had_errors) = WINDOWS_1252.encode(text);
             if had_errors {
                 return Err("Le texte contient des caractères impossibles à écrire en ANSI. Convertissez en UTF-8 (menu Encodage).".into());
             }
-            bytes.into_owned()
+            out.extend_from_slice(&bytes);
         }
-    })
+    }
+    Ok(())
+}
+
+/// Encode la rope morceau par morceau : une seule copie du texte en mémoire, au lieu de trois
+/// (texte complet, puis fins de ligne, puis encodage). Tout est encodé avant d'ouvrir le fichier :
+/// une erreur (caractère non ANSI) ne laisse jamais un fichier à moitié écrit.
+pub fn encode_rope(rope: &ropey::Rope, eol: Eol, enc: Encoding) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(rope.len_bytes() + rope.len_lines() + 4);
+    out.extend_from_slice(bom(enc));
+    for chunk in rope.chunks() {
+        if eol == Eol::Lf {
+            encode_into(chunk, enc, &mut out)?;
+        } else {
+            encode_into(&chunk.replace('\n', eol.as_str()), enc, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+pub fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 pub fn detect_eol(text: &str) -> Eol {
@@ -103,9 +143,6 @@ pub fn normalize_eol(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-pub fn apply_eol(text: &str, eol: Eol) -> String {
-    if eol == Eol::Lf { text.to_owned() } else { text.replace('\n', eol.as_str()) }
-}
 
 pub struct Document {
     pub uid: u64,
@@ -116,6 +153,9 @@ pub struct Document {
     pub encoding: Encoding,
     pub eol: Eol,
     pub lang: String,
+    /// Date de modification du fichier au dernier chargement/enregistrement (détection des
+    /// modifications faites par un autre programme).
+    pub mtime: Option<SystemTime>,
     search: Option<(u64, Arc<String>)>,
 }
 
@@ -123,23 +163,63 @@ impl Document {
     fn with(uid: u64, untitled: usize, text: &str) -> Self {
         let buf = Buffer::new(text);
         let view = View::new(&buf);
-        Self { uid, path: None, untitled, buf, view, encoding: Encoding::Utf8, eol: Eol::Crlf, lang: "Plain Text".into(), search: None }
+        Self { uid, path: None, untitled, buf, view, encoding: Encoding::Utf8, eol: Eol::Crlf, lang: "Plain Text".into(), mtime: None, search: None }
     }
 
     pub fn new(uid: u64, untitled: usize) -> Self {
         Self::with(uid, untitled, "")
     }
 
-    pub fn load(uid: u64, path: &Path) -> std::io::Result<Self> {
+    fn read(path: &Path) -> std::io::Result<(String, Encoding, Eol)> {
         let bytes = std::fs::read(path)?;
         let (raw, encoding) = decode(&bytes);
         drop(bytes);
         let eol = detect_eol(&raw);
-        let mut d = Self::with(uid, 0, &normalize_eol(&raw));
+        Ok((normalize_eol(&raw), encoding, eol))
+    }
+
+    pub fn load(uid: u64, path: &Path) -> std::io::Result<Self> {
+        let (text, encoding, eol) = Self::read(path)?;
+        let mut d = Self::with(uid, 0, &text);
         d.path = Some(path.to_owned());
         d.encoding = encoding;
         d.eol = eol;
+        d.mtime = mtime(path);
         Ok(d)
+    }
+
+    /// Document non enregistré restauré depuis sa copie de secours (UTF-8, fins de ligne `\n`).
+    pub fn restore(uid: u64, untitled: usize, path: Option<PathBuf>, backup: &Path, encoding: Encoding, eol: Eol) -> std::io::Result<Self> {
+        let text = String::from_utf8_lossy(&std::fs::read(backup)?).into_owned();
+        let mut d = Self::with(uid, untitled, &text);
+        d.mtime = path.as_deref().and_then(mtime);
+        d.path = path;
+        d.encoding = encoding;
+        d.eol = eol;
+        d.buf.mark_dirty();
+        Ok(d)
+    }
+
+    /// Recharge depuis le disque en gardant curseur et défilement ; annulable (Ctrl+Z).
+    pub fn reload(&mut self) -> std::io::Result<()> {
+        let path = self.path.clone().ok_or_else(|| std::io::Error::other("document sans fichier"))?;
+        let (text, encoding, eol) = Self::read(&path)?;
+        let n = text.chars().count();
+        // Curseur en fin de fichier : on le garde en fin (suivi d'un journal qui grossit, comme `tail -f`).
+        let at_end = self.buf.sel.is_empty() && self.buf.sel.head == self.buf.len() && self.buf.len() > 0;
+        let sel = if at_end { Sel::caret(n) } else { Sel { anchor: self.buf.sel.anchor.min(n), head: self.buf.sel.head.min(n) } };
+        self.view.scroll_to_caret |= at_end;
+        self.buf.set_text(&text, sel);
+        self.buf.mark_saved();
+        self.encoding = encoding;
+        self.eol = eol;
+        self.mtime = mtime(&path);
+        Ok(())
+    }
+
+    /// Le fichier a été modifié (ou supprimé) par un autre programme depuis le dernier chargement.
+    pub fn changed_on_disk(&self) -> bool {
+        self.path.as_deref().is_some_and(|p| self.mtime.is_some() && mtime(p) != self.mtime)
     }
 
     pub fn dirty(&self) -> bool {
@@ -159,8 +239,9 @@ impl Document {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
-        let bytes = encode(&apply_eol(&self.buf.text(), self.eol), self.encoding)?;
+        let bytes = encode_rope(&self.buf.rope, self.eol, self.encoding)?;
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+        self.mtime = mtime(path);
         self.path = Some(path.to_owned());
         self.buf.mark_saved();
         Ok(())
@@ -207,7 +288,15 @@ mod tests {
         assert!(d.dirty());
         d.save_to(&p).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"caf\xE9\r\nx\r\n\xE9\r\n");
-        assert!(!d.dirty());
+        assert!(!d.dirty() && !d.changed_on_disk());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&p, b"caf\xE9\r\nx\r\n\xE9\r\nplus\r\n").unwrap(); // un autre programme ajoute une ligne
+        assert!(d.changed_on_disk());
+        d.reload().unwrap();
+        assert_eq!(d.buf.text(), "café\nx\né\nplus\n");
+        assert!(!d.dirty() && !d.changed_on_disk());
+        d.buf.undo(); // le rechargement s'annule
+        assert_eq!(d.buf.text(), "café\nx\né\n");
         let _ = std::fs::remove_file(p);
     }
 
@@ -217,6 +306,7 @@ mod tests {
         assert_eq!(detect_eol("a\nb"), Eol::Lf);
         assert_eq!(detect_eol("a\rb"), Eol::Cr);
         assert_eq!(normalize_eol("a\r\nb\rc\n"), "a\nb\nc\n");
-        assert_eq!(apply_eol("a\nb", Eol::Crlf), "a\r\nb");
+        let r = ropey::Rope::from_str("a\nb");
+        assert_eq!(encode_rope(&r, Eol::Crlf, Encoding::Utf16Le).unwrap(), b"\xFF\xFEa\0\r\0\n\0b\0");
     }
 }

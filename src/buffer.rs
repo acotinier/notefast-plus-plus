@@ -254,6 +254,36 @@ impl Buffer {
 
     /// Applique une opération de `ops` sur les lignes de la sélection (plus une ligne de contexte
     /// de chaque côté, pour monter/descendre) sans copier tout le document.
+    /// Remplace tout le texte par `new` (rechargement depuis le disque) : seul le milieu qui
+    /// diffère est remplacé, donc un journal qui grossit ne coûte que la partie ajoutée, et
+    /// l'opération reste annulable.
+    pub fn set_text(&mut self, new: &str, sel: Sel) {
+        let old = self.text();
+        self.replace_diff(0, &old, new, sel);
+    }
+
+    /// Remplace la zone `old` (qui commence au caractère `start`) par `new`, en ne touchant
+    /// que le milieu réellement différent : annulation, recoloration et mise en page restent légères.
+    fn replace_diff(&mut self, start: usize, old: &str, new: &str, sel: Sel) {
+        let (o, n) = (old.as_bytes(), new.as_bytes());
+        let mut pre = o.iter().zip(n).take_while(|(x, y)| x == y).count();
+        while !(old.is_char_boundary(pre) && new.is_char_boundary(pre)) {
+            pre -= 1;
+        }
+        let max = o.len().min(n.len()) - pre;
+        let mut suf = o.iter().rev().zip(n.iter().rev()).take(max).take_while(|(x, y)| x == y).count();
+        while !(old.is_char_boundary(o.len() - suf) && new.is_char_boundary(n.len() - suf)) {
+            suf -= 1;
+        }
+        if pre == o.len() && pre == n.len() {
+            self.sel = sel;
+            return;
+        }
+        let a = start + old[..pre].chars().count();
+        let b = a + old[pre..o.len() - suf].chars().count();
+        self.replace(a, b, &new[pre..n.len() - suf], sel);
+    }
+
     pub fn lines_op(&mut self, f: impl FnOnce(&str, (usize, usize)) -> (String, (usize, usize))) {
         let (a, b) = self.sel.range();
         let last = self.rope.len_lines() - 1;
@@ -262,22 +292,26 @@ impl Buffer {
         let (start, end) = (self.line_start(l0), self.line_end(l1));
         let region = self.slice(start, end);
         let (out, (na, nb)) = f(&region, (a - start, b - start));
-        if out != region {
-            // Ne remplace que la partie réellement modifiée (undo et recoloration plus légers).
-            let pre = region.chars().zip(out.chars()).take_while(|(x, y)| x == y).count();
-            let (rl, ol) = (region.chars().count(), out.chars().count());
-            let suf = region.chars().rev().zip(out.chars().rev()).take(rl.min(ol) - pre).take_while(|(x, y)| x == y).count();
-            let mid: String = out.chars().skip(pre).take(ol - pre - suf).collect();
-            self.replace(start + pre, start + rl - suf, &mid, Sel { anchor: start + na, head: start + nb });
-        } else {
-            self.sel = Sel { anchor: start + na, head: start + nb };
-        }
+        self.replace_diff(start, &region, &out, Sel { anchor: start + na, head: start + nb });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_text_minimal() {
+        let mut b = Buffer::new("héllo\nwörld\n");
+        b.set_text("héllo\nwörld\nnew line\n", Sel::caret(0));
+        assert_eq!(b.text(), "héllo\nwörld\nnew line\n");
+        let c = b.changes.last().unwrap();
+        assert_eq!((c.line, c.removed), (2, 0)); // seul l'ajout final a été inséré
+        b.set_text("hallo\nwörld\nnew line\n", Sel::caret(0)); // é -> a : multi-octets
+        assert_eq!(b.text(), "hallo\nwörld\nnew line\n");
+        b.undo();
+        assert_eq!(b.text(), "héllo\nwörld\nnew line\n");
+    }
 
     #[test]
     fn typing_groups_and_undo() {
