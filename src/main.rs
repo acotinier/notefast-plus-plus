@@ -1,0 +1,865 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Notefast++ : un éditeur de texte inspiré de Notepad++, en Rust.
+//! Texte en rope, rendu virtualisé (seules les lignes visibles sont dessinées), coloration en arrière-plan :
+//! l'éditeur reste fluide sur des fichiers de plusieurs centaines de Mo.
+// ponytail: pas de multi-curseur, vue scindée, macros, plugins, pliage de code ni détection
+// de modification externe.
+
+mod buffer;
+mod doc;
+mod editor;
+mod highlight;
+mod ops;
+
+use buffer::Sel;
+use doc::{Document, Encoding, Eol};
+use eframe::egui::{
+    self, Button, CentralPanel, Color32, Id, Key, KeyboardShortcut, Modifiers, Panel, RichText, ScrollArea, TextEdit, ViewportCommand,
+};
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use syntect::highlighting::{Theme, ThemeSet};
+use syntect::parsing::SyntaxSet;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cmd {
+    New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab,
+    Find, Replace, FindNext, FindPrev, GoTo, Undo, Redo, SelectAll,
+    Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower, TrimTrailing,
+    ZoomIn, ZoomOut, ZoomReset, Escape,
+}
+
+const CTRL: Modifiers = Modifiers::COMMAND;
+const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
+const CTRL_ALT: Modifiers = Modifiers { alt: true, ..Modifiers::COMMAND };
+
+/// Raccourcis façon Notepad++. Les plus spécifiques d'abord (egui ignore Shift/Alt en trop).
+/// Annuler, couper/copier/coller, Tab, flèches… sont gérés par l'éditeur lui-même.
+const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
+    (CTRL_ALT, Key::S, Cmd::SaveAs),
+    (CTRL_SHIFT, Key::S, Cmd::SaveAll),
+    (CTRL, Key::S, Cmd::Save),
+    (CTRL, Key::N, Cmd::New),
+    (CTRL, Key::O, Cmd::Open),
+    (CTRL_SHIFT, Key::W, Cmd::CloseAll),
+    (CTRL, Key::W, Cmd::Close),
+    (CTRL_SHIFT, Key::T, Cmd::ReopenClosed),
+    (CTRL_SHIFT, Key::Tab, Cmd::PrevTab),
+    (CTRL, Key::Tab, Cmd::NextTab),
+    (CTRL, Key::PageDown, Cmd::NextTab),
+    (CTRL, Key::PageUp, Cmd::PrevTab),
+    (CTRL, Key::F, Cmd::Find),
+    (CTRL, Key::H, Cmd::Replace),
+    (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
+    (Modifiers::NONE, Key::F3, Cmd::FindNext),
+    (CTRL, Key::G, Cmd::GoTo),
+    (CTRL, Key::D, Cmd::Duplicate),
+    (CTRL_SHIFT, Key::L, Cmd::DeleteLine),
+    (CTRL_SHIFT, Key::ArrowUp, Cmd::MoveUp),
+    (CTRL_SHIFT, Key::ArrowDown, Cmd::MoveDown),
+    (CTRL, Key::Q, Cmd::Comment),
+    (CTRL_SHIFT, Key::U, Cmd::Upper),
+    (CTRL, Key::U, Cmd::Lower),
+    (CTRL, Key::Plus, Cmd::ZoomIn),
+    (CTRL, Key::Equals, Cmd::ZoomIn),
+    (CTRL, Key::Minus, Cmd::ZoomOut),
+    (CTRL, Key::Num0, Cmd::ZoomReset),
+    (Modifiers::NONE, Key::Escape, Cmd::Escape),
+];
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Config {
+    files: Vec<PathBuf>,
+    active: usize,
+    recent: Vec<PathBuf>,
+    font_size: f32,
+    wrap: bool,
+    line_numbers: bool,
+    dark: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { files: vec![], active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, dark: true }
+    }
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    base.join("Notefast++").join("session.json")
+}
+
+#[derive(Default)]
+struct Find {
+    open: bool,
+    replace: bool,
+    focus: bool,
+    what: String,
+    with: String,
+    case: bool,
+    word: bool,
+    regex: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FindAct { Next, Prev, Count, Replace, ReplaceAll, ReplaceAllDocs }
+
+struct App {
+    docs: Vec<Document>,
+    active: usize,
+    next_uid: u64,
+    next_untitled: usize,
+    cfg: Config,
+    syntaxes: Arc<SyntaxSet>,
+    dark_theme: Arc<Theme>,
+    light_theme: Arc<Theme>,
+    langs: Vec<String>,
+    find: Find,
+    goto: Option<String>,
+    status: String,
+    closed: Vec<PathBuf>,
+    title: String,
+    shown_uid: u64,
+}
+
+fn editor_id(uid: u64) -> Id {
+    Id::unique(("editor", uid))
+}
+
+fn ask(title: &str, text: &str, buttons: MessageButtons) -> MessageDialogResult {
+    MessageDialog::new().set_title(title).set_description(text).set_buttons(buttons).set_level(MessageLevel::Warning).show()
+}
+
+fn comment_prefix(lang: &str) -> Option<&'static str> {
+    Some(match lang {
+        "Rust" | "C" | "C++" | "C#" | "Java" | "JavaScript" | "Go" | "Scala" | "Objective-C" | "Objective-C++" | "D"
+        | "Groovy" | "PHP" | "ActionScript" | "TypeScript" | "TypeScriptReact" | "Kotlin" | "Swift" | "Dart"
+        | "JavaScript (Babel)" | "Protocol Buffer" | "Zig" => "//",
+        "Python" | "Ruby" | "Perl" | "Bourne Again Shell (bash)" | "Shell-Unix-Generic" | "YAML" | "Makefile" | "R"
+        | "Graphviz (DOT)" | "TOML" | "Tcl" | "PowerShell" | "Dockerfile" | "Nix" | "Terraform" => "#",
+        "SQL" | "Lua" | "Haskell" => "--",
+        "Batch File" => "REM",
+        "LaTeX" | "TeX" | "Erlang" | "MATLAB" => "%",
+        "Lisp" | "Clojure" | "INI" | "Assembly (x86_64)" => ";",
+        _ => return None,
+    })
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // two-face : jeu de syntaxes de `bat` (TOML, TypeScript, PowerShell, INI, Dockerfile…).
+        let syntaxes = two_face::syntax::extra_newlines();
+        let mut langs: Vec<String> = syntaxes.syntaxes().iter().map(|s| s.name.clone()).collect();
+        langs.sort_by_key(|l| l.to_lowercase());
+        langs.dedup();
+        let mut themes = ThemeSet::load_defaults().themes;
+        let mut app = Self {
+            docs: vec![],
+            active: 0,
+            next_uid: 1,
+            next_untitled: 1,
+            cfg,
+            syntaxes: Arc::new(syntaxes),
+            dark_theme: Arc::new(themes.remove("base16-ocean.dark").unwrap()),
+            light_theme: Arc::new(themes.remove("InspiredGitHub").unwrap()),
+            langs,
+            find: Find::default(),
+            goto: None,
+            status: String::new(),
+            closed: vec![],
+            title: String::new(),
+            shown_uid: 0,
+        };
+        let active = app.cfg.active;
+        let mut files = std::mem::take(&mut app.cfg.files);
+        files.retain(|p| p.exists());
+        let restored = files.len();
+        let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        for p in files.iter().chain(&args) {
+            app.open_path(p);
+        }
+        if app.docs.is_empty() {
+            app.new_doc();
+        } else if args.is_empty() {
+            app.active = active.min(restored.saturating_sub(1));
+        }
+        app
+    }
+
+    fn doc(&self) -> &Document {
+        &self.docs[self.active]
+    }
+
+    fn doc_mut(&mut self) -> &mut Document {
+        &mut self.docs[self.active]
+    }
+
+    fn focus_editor(&self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| m.request_focus(editor_id(self.doc().uid)));
+    }
+
+    fn new_doc(&mut self) {
+        self.docs.push(Document::new(self.next_uid, self.next_untitled));
+        self.next_uid += 1;
+        self.next_untitled += 1;
+        self.active = self.docs.len() - 1;
+    }
+
+    fn detect_lang(&self, path: &Path, first_line: &str) -> String {
+        let ps = &self.syntaxes;
+        let ext = path.extension().map(|e| e.to_string_lossy().to_string());
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        ext.and_then(|e| ps.find_syntax_by_extension(&e))
+            .or_else(|| ps.find_syntax_by_extension(&name))
+            .or_else(|| ps.find_syntax_by_first_line(first_line))
+            .map_or_else(|| "Plain Text".into(), |s| s.name.clone())
+    }
+
+    fn add_recent(&mut self, p: &Path) {
+        self.cfg.recent.retain(|r| r != p);
+        self.cfg.recent.insert(0, p.to_owned());
+        self.cfg.recent.truncate(15);
+    }
+
+    fn open_path(&mut self, p: &Path) {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(&p)) {
+            self.active = i;
+            return;
+        }
+        match Document::load(self.next_uid, &p) {
+            Ok(mut d) => {
+                self.next_uid += 1;
+                d.lang = self.detect_lang(&p, &d.buf.line_text(0));
+                // Comme Notepad++ : un "new 1" vide et intact est remplacé.
+                let replace = self.docs.get(self.active).is_some_and(|c| c.path.is_none() && !c.dirty() && c.buf.len() == 0);
+                if replace {
+                    self.docs[self.active] = d;
+                } else {
+                    self.docs.push(d);
+                    self.active = self.docs.len() - 1;
+                }
+                self.add_recent(&p);
+            }
+            Err(e) => self.status = format!("Impossible d'ouvrir {} : {e}", p.display()),
+        }
+    }
+
+    /// false si l'utilisateur a annulé ou si l'écriture a échoué.
+    fn save(&mut self, i: usize, save_as: bool) -> bool {
+        let path = match (&self.docs[i].path, save_as) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let d = &self.docs[i];
+                let mut dlg = FileDialog::new().set_file_name(d.title());
+                if let Some(dir) = d.path.as_ref().and_then(|p| p.parent()) {
+                    dlg = dlg.set_directory(dir);
+                }
+                match dlg.save_file() {
+                    Some(p) => p,
+                    None => return false,
+                }
+            }
+        };
+        match self.docs[i].save_to(&path) {
+            Ok(()) => {
+                if save_as || self.docs[i].lang == "Plain Text" {
+                    self.docs[i].lang = self.detect_lang(&path, &self.docs[i].buf.line_text(0));
+                }
+                self.add_recent(&path);
+                self.status = format!("Enregistré : {}", path.display());
+                true
+            }
+            Err(e) => {
+                ask("Erreur d'enregistrement", &e, MessageButtons::Ok);
+                false
+            }
+        }
+    }
+
+    /// Demande quoi faire d'un document modifié. false = annuler.
+    fn confirm_close(&mut self, i: usize) -> bool {
+        if !self.docs[i].dirty() {
+            return true;
+        }
+        self.active = i;
+        let msg = format!("Enregistrer les modifications de « {} » ?", self.docs[i].title());
+        match ask("Notefast++", &msg, MessageButtons::YesNoCancel) {
+            MessageDialogResult::Yes => self.save(i, false),
+            MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn close(&mut self, i: usize) -> bool {
+        if !self.confirm_close(i) {
+            return false;
+        }
+        let d = self.docs.remove(i);
+        if let Some(p) = d.path {
+            self.closed.push(p);
+        }
+        if self.active > i || self.active >= self.docs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if self.docs.is_empty() {
+            self.new_doc();
+        }
+        true
+    }
+
+    fn save_config(&mut self) {
+        self.cfg.files = self.docs.iter().filter_map(|d| d.path.clone()).collect();
+        self.cfg.active = self.docs[..=self.active].iter().filter(|d| d.path.is_some()).count().saturating_sub(1);
+        let p = config_path();
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, serde_json::to_vec_pretty(&self.cfg).unwrap());
+    }
+
+    /// Opération sur les lignes de la sélection (Ctrl+D, Ctrl+Q…).
+    fn lines_op(&mut self, ctx: &egui::Context, f: impl FnOnce(&str, (usize, usize)) -> (String, (usize, usize))) {
+        let d = self.doc_mut();
+        d.buf.lines_op(f);
+        d.view.scroll_to_caret = true;
+        self.focus_editor(ctx);
+    }
+
+    fn regex(&mut self) -> Option<regex::Regex> {
+        if self.find.what.is_empty() {
+            return None;
+        }
+        let o = ops::SearchOpts { case: self.find.case, word: self.find.word, regex: self.find.regex };
+        ops::build_regex(&self.find.what, &o).map_err(|e| self.status = format!("Regex invalide : {e}")).ok()
+    }
+
+    fn find_act(&mut self, ctx: &egui::Context, act: FindAct) {
+        let Some(re) = self.regex() else {
+            if self.find.what.is_empty() {
+                self.open_find(ctx, false);
+            }
+            return;
+        };
+        let (with, rx) = (self.find.with.clone(), self.find.regex);
+        let d = self.doc_mut();
+        match act {
+            FindAct::Next | FindAct::Prev => {
+                let text = d.search_text();
+                let (a, b) = d.buf.sel.range();
+                let bytes = (d.buf.rope.char_to_byte(a), d.buf.rope.char_to_byte(b));
+                match ops::find(&text, &re, bytes, matches!(act, FindAct::Next)) {
+                    Some((x, y)) => {
+                        // L'éditeur peint la sélection même sans focus : le focus reste dans le dialogue.
+                        d.buf.sel = Sel { anchor: d.buf.rope.byte_to_char(x), head: d.buf.rope.byte_to_char(y) };
+                        d.view.scroll_to_caret = true;
+                        self.status.clear();
+                    }
+                    None => self.status = format!("Introuvable : « {} »", self.find.what),
+                }
+            }
+            FindAct::Count => {
+                let n = re.find_iter(&d.search_text()).count();
+                self.status = format!("{n} occurrence(s)");
+            }
+            FindAct::Replace => {
+                // Remplace l'occurrence sélectionnée (si c'en est une), puis passe à la suivante.
+                let (a, b) = d.buf.sel.range();
+                let selected = d.buf.selected();
+                if a != b && re.find(&selected).is_some_and(|m| m.start() == 0 && m.end() == selected.len()) {
+                    let (rep, _) = ops::replace_all(&selected, &re, &with, rx);
+                    let end = a + rep.chars().count();
+                    d.buf.replace(a, b, &rep, Sel::caret(end));
+                }
+                self.find_act(ctx, FindAct::Next);
+            }
+            FindAct::ReplaceAll | FindAct::ReplaceAllDocs => {
+                let range = if matches!(act, FindAct::ReplaceAll) { self.active..self.active + 1 } else { 0..self.docs.len() };
+                let mut total = 0;
+                for d in &mut self.docs[range] {
+                    let (t, n) = ops::replace_all(&d.search_text(), &re, &with, rx);
+                    if n > 0 {
+                        let head = d.buf.sel.head.min(t.chars().count());
+                        let len = d.buf.len();
+                        d.buf.replace(0, len, &t, Sel::caret(head));
+                        total += n;
+                    }
+                }
+                self.status = format!("{total} occurrence(s) remplacée(s)");
+            }
+        }
+    }
+
+    fn open_find(&mut self, ctx: &egui::Context, replace: bool) {
+        self.find.open = true;
+        self.find.replace = replace;
+        self.find.focus = true;
+        // L'éditeur lâche le focus dès cette image, sinon il avale la 1re frappe.
+        ctx.memory_mut(|m| m.surrender_focus(editor_id(self.doc().uid)));
+    }
+
+    fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        match cmd {
+            Cmd::New => self.new_doc(),
+            Cmd::Open => {
+                let dir = self.doc().path.as_ref().and_then(|p| p.parent()).map(Path::to_owned);
+                let dlg = dir.map_or_else(FileDialog::new, |d| FileDialog::new().set_directory(d));
+                for p in dlg.pick_files().unwrap_or_default() {
+                    self.open_path(&p);
+                }
+            }
+            Cmd::Save => {
+                self.save(self.active, false);
+            }
+            Cmd::SaveAs => {
+                self.save(self.active, true);
+            }
+            Cmd::SaveAll => {
+                for i in 0..self.docs.len() {
+                    if self.docs[i].dirty() && !self.save(i, false) {
+                        break;
+                    }
+                }
+            }
+            Cmd::Reload => {
+                let d = self.doc();
+                if let Some(p) = d.path.clone() {
+                    if d.dirty() && ask("Recharger", "Perdre les modifications et recharger depuis le disque ?", MessageButtons::YesNo) != MessageDialogResult::Yes {
+                        return;
+                    }
+                    match Document::load(d.uid, &p) {
+                        Ok(mut n) => {
+                            n.lang = d.lang.clone();
+                            self.docs[self.active] = n;
+                        }
+                        Err(e) => self.status = format!("Rechargement impossible : {e}"),
+                    }
+                }
+            }
+            Cmd::Close => {
+                self.close(self.active);
+            }
+            Cmd::CloseAll => {
+                while self.docs.len() > 1 || self.doc().path.is_some() || self.doc().dirty() {
+                    if !self.close(self.docs.len() - 1) {
+                        break;
+                    }
+                }
+            }
+            Cmd::ReopenClosed => {
+                if let Some(p) = self.closed.pop() {
+                    self.open_path(&p);
+                }
+            }
+            Cmd::NextTab => self.active = (self.active + 1) % self.docs.len(),
+            Cmd::PrevTab => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            Cmd::Find | Cmd::Replace => {
+                // Pré-remplit avec la sélection courante (si elle tient sur une ligne).
+                let (a, b) = self.doc().buf.sel.range();
+                if b > a && b - a <= 500 {
+                    let s = self.doc().buf.selected();
+                    if !s.contains('\n') {
+                        self.find.what = s;
+                    }
+                }
+                self.open_find(ctx, cmd == Cmd::Replace);
+            }
+            Cmd::FindNext => self.find_act(ctx, FindAct::Next),
+            Cmd::FindPrev => self.find_act(ctx, FindAct::Prev),
+            Cmd::GoTo => self.goto = Some(String::new()),
+            Cmd::Undo | Cmd::Redo | Cmd::SelectAll => {
+                let d = self.doc_mut();
+                match cmd {
+                    Cmd::Undo => d.buf.undo(),
+                    Cmd::Redo => d.buf.redo(),
+                    _ => d.buf.sel = Sel { anchor: 0, head: d.buf.len() },
+                }
+                d.view.scroll_to_caret = true;
+                self.focus_editor(ctx);
+            }
+            Cmd::Duplicate => self.lines_op(ctx, ops::duplicate_lines),
+            Cmd::DeleteLine => self.lines_op(ctx, ops::delete_lines),
+            Cmd::MoveUp => self.lines_op(ctx, |s, sel| ops::move_lines(s, sel, true)),
+            Cmd::MoveDown => self.lines_op(ctx, |s, sel| ops::move_lines(s, sel, false)),
+            Cmd::Comment => match comment_prefix(&self.doc().lang) {
+                Some(p) => self.lines_op(ctx, |s, sel| ops::toggle_comment(s, sel, p)),
+                None => self.status = format!("Pas de commentaire ligne connu pour « {} »", self.doc().lang),
+            },
+            Cmd::Upper => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, str::to_uppercase)),
+            Cmd::Lower => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, str::to_lowercase)),
+            Cmd::TrimTrailing => {
+                let d = self.doc_mut();
+                let t = ops::trim_trailing(&d.search_text());
+                if t.len() != d.buf.rope.len_bytes() {
+                    let head = d.buf.sel.head.min(t.chars().count());
+                    let len = d.buf.len();
+                    d.buf.replace(0, len, &t, Sel::caret(head));
+                }
+            }
+            Cmd::ZoomIn => self.cfg.font_size = (self.cfg.font_size + 1.0).min(72.0),
+            Cmd::ZoomOut => self.cfg.font_size = (self.cfg.font_size - 1.0).max(6.0),
+            Cmd::ZoomReset => self.cfg.font_size = 14.0,
+            Cmd::Escape => {
+                if self.find.open || self.goto.is_some() {
+                    self.focus_editor(ctx);
+                }
+                self.find.open = false;
+                self.goto = None;
+            }
+        }
+    }
+
+    fn shortcut_text(ctx: &egui::Context, cmd: Cmd) -> String {
+        SHORTCUTS.iter().find(|s| s.2 == cmd).map(|&(m, k, _)| ctx.format_shortcut(&KeyboardShortcut::new(m, k))).unwrap_or_default()
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let ctx = ui.ctx().clone();
+        let item = |ui: &mut egui::Ui, label: &str, cmd: Cmd, cmds: &mut Vec<Cmd>| {
+            let sc = match cmd {
+                Cmd::Undo => "Ctrl+Z".into(),
+                Cmd::Redo => "Ctrl+Y".into(),
+                Cmd::SelectAll => "Ctrl+A".into(),
+                _ => Self::shortcut_text(&ctx, cmd),
+            };
+            if ui.add(Button::new(label).shortcut_text(sc)).clicked() {
+                cmds.push(cmd);
+            }
+        };
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Fichier", |ui| {
+                item(ui, "Nouveau", Cmd::New, cmds);
+                item(ui, "Ouvrir…", Cmd::Open, cmds);
+                ui.menu_button("Fichiers récents", |ui| {
+                    let mut open = None;
+                    for p in &self.cfg.recent {
+                        if ui.button(p.display().to_string()).clicked() {
+                            open = Some(p.clone());
+                        }
+                    }
+                    if self.cfg.recent.is_empty() {
+                        ui.label("(aucun)");
+                    } else if ui.button("Vider la liste").clicked() {
+                        self.cfg.recent.clear();
+                    }
+                    if let Some(p) = open {
+                        self.open_path(&p);
+                    }
+                });
+                item(ui, "Rouvrir le dernier fermé", Cmd::ReopenClosed, cmds);
+                item(ui, "Recharger depuis le disque", Cmd::Reload, cmds);
+                ui.separator();
+                item(ui, "Enregistrer", Cmd::Save, cmds);
+                item(ui, "Enregistrer sous…", Cmd::SaveAs, cmds);
+                item(ui, "Tout enregistrer", Cmd::SaveAll, cmds);
+                ui.separator();
+                item(ui, "Fermer", Cmd::Close, cmds);
+                item(ui, "Tout fermer", Cmd::CloseAll, cmds);
+                ui.separator();
+                if ui.add(Button::new("Quitter").shortcut_text("Alt+F4")).clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Édition", |ui| {
+                item(ui, "Annuler", Cmd::Undo, cmds);
+                item(ui, "Rétablir", Cmd::Redo, cmds);
+                item(ui, "Tout sélectionner", Cmd::SelectAll, cmds);
+                ui.separator();
+                item(ui, "Dupliquer la ligne", Cmd::Duplicate, cmds);
+                item(ui, "Supprimer la ligne", Cmd::DeleteLine, cmds);
+                item(ui, "Monter la ligne", Cmd::MoveUp, cmds);
+                item(ui, "Descendre la ligne", Cmd::MoveDown, cmds);
+                ui.separator();
+                item(ui, "Commenter / décommenter", Cmd::Comment, cmds);
+                item(ui, "MAJUSCULES", Cmd::Upper, cmds);
+                item(ui, "minuscules", Cmd::Lower, cmds);
+                item(ui, "Supprimer les espaces de fin", Cmd::TrimTrailing, cmds);
+                ui.separator();
+                ui.menu_button("Conversion des fins de ligne", |ui| {
+                    let d = &mut self.docs[self.active];
+                    for eol in Eol::ALL {
+                        if ui.radio(d.eol == eol, eol.name()).clicked() && d.eol != eol {
+                            d.eol = eol;
+                            d.buf.mark_dirty();
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Recherche", |ui| {
+                item(ui, "Rechercher…", Cmd::Find, cmds);
+                item(ui, "Remplacer…", Cmd::Replace, cmds);
+                item(ui, "Suivant", Cmd::FindNext, cmds);
+                item(ui, "Précédent", Cmd::FindPrev, cmds);
+                item(ui, "Aller à la ligne…", Cmd::GoTo, cmds);
+            });
+            ui.menu_button("Affichage", |ui| {
+                ui.checkbox(&mut self.cfg.wrap, "Retour automatique à la ligne");
+                ui.checkbox(&mut self.cfg.line_numbers, "Numéros de ligne");
+                ui.checkbox(&mut self.cfg.dark, "Thème sombre");
+                ui.separator();
+                item(ui, "Zoom +", Cmd::ZoomIn, cmds);
+                item(ui, "Zoom -", Cmd::ZoomOut, cmds);
+                item(ui, "Zoom par défaut", Cmd::ZoomReset, cmds);
+            });
+            ui.menu_button("Encodage", |ui| {
+                let d = &mut self.docs[self.active];
+                ui.label(RichText::new("Convertir en :").weak());
+                for enc in Encoding::ALL {
+                    if ui.radio(d.encoding == enc, enc.name()).clicked() && d.encoding != enc {
+                        d.encoding = enc;
+                        d.buf.mark_dirty();
+                    }
+                }
+            });
+            ui.menu_button("Langage", |ui| {
+                let mut letter = None;
+                let langs = &self.langs;
+                let current = &mut self.docs[self.active].lang;
+                // Regroupé par initiale, comme dans Notepad++.
+                for (i, l) in langs.iter().enumerate() {
+                    let c = l.chars().next().unwrap_or('?').to_ascii_uppercase();
+                    if letter == Some(c) {
+                        continue;
+                    }
+                    letter = Some(c);
+                    ui.menu_button(c.to_string(), |ui| {
+                        for l in langs[i..].iter().take_while(|l| l.chars().next().unwrap_or('?').to_ascii_uppercase() == c) {
+                            if ui.radio(current == l, l.as_str()).clicked() {
+                                *current = l.clone();
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui) {
+        let mut close = None;
+        ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, d) in self.docs.iter().enumerate() {
+                    let dirty = d.dirty();
+                    let label = if dirty { format!("{} ●", d.title()) } else { d.title() };
+                    let text = if dirty { RichText::new(label).color(Color32::from_rgb(230, 90, 90)) } else { RichText::new(label) };
+                    let r = ui.selectable_label(i == self.active, text);
+                    let r = match &d.path {
+                        Some(p) => r.on_hover_text(p.display().to_string()),
+                        None => r,
+                    };
+                    if r.clicked() {
+                        self.active = i;
+                    }
+                    if r.middle_clicked() || ui.small_button("×").clicked() {
+                        close = Some(i);
+                    }
+                    ui.separator();
+                }
+            });
+        });
+        if let Some(i) = close {
+            self.close(i);
+        }
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        let d = self.doc();
+        let b = &d.buf;
+        let (sa, sb) = b.sel.range();
+        let line = b.line_of(b.sel.head);
+        ui.horizontal(|ui| {
+            ui.label(&d.lang);
+            ui.separator();
+            ui.label(format!("longueur : {}   lignes : {}", b.rope.len_bytes(), b.rope.len_lines()));
+            ui.separator();
+            ui.label(format!("Ln : {}   Col : {}   Sél : {}", line + 1, b.sel.head - b.line_start(line) + 1, sb - sa));
+            ui.separator();
+            ui.label(d.eol.name());
+            ui.separator();
+            ui.label(d.encoding.name());
+            if let Some(h) = &d.view.hl {
+                let p = h.progress(b.rope.len_lines());
+                if p < 1.0 {
+                    ui.separator();
+                    ui.label(RichText::new(format!("coloration {:.0} %", p * 100.0)).weak());
+                }
+            }
+            if !self.status.is_empty() {
+                ui.separator();
+                ui.label(RichText::new(&self.status).strong());
+            }
+        });
+    }
+
+    fn editor(&mut self, ui: &mut egui::Ui) {
+        let theme = if self.cfg.dark { self.dark_theme.clone() } else { self.light_theme.clone() };
+        let d = &mut self.docs[self.active];
+        let id = editor_id(d.uid);
+        // Changement d'onglet (clic, Ctrl+Tab, Ctrl+N…) : on peut taper tout de suite.
+        if std::mem::replace(&mut self.shown_uid, d.uid) != d.uid {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
+            d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
+        }
+        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme };
+        d.view.show(ui, id, &mut d.buf, &set);
+    }
+
+    fn windows(&mut self, ctx: &egui::Context) {
+        let mut act = None;
+        let mut open = self.find.open;
+        let title = if self.find.replace { "Remplacer" } else { "Rechercher" };
+        egui::Window::new(title).id(Id::unique("find")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            let f = &mut self.find;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut f.replace, false, "Rechercher");
+                ui.selectable_value(&mut f.replace, true, "Remplacer");
+            });
+            egui::Grid::new("find_grid").num_columns(2).show(ui, |ui| {
+                ui.label("Rechercher :");
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                let r = ui.add(TextEdit::singleline(&mut f.what).id(Id::unique("find_what")).desired_width(260.0));
+                if std::mem::take(&mut f.focus) {
+                    r.request_focus();
+                }
+                if enter && (r.has_focus() || r.lost_focus()) {
+                    act = Some(if ui.input(|i| i.modifiers.shift) { FindAct::Prev } else { FindAct::Next });
+                    r.request_focus(); // Entrée suivante = occurrence suivante
+                }
+                ui.end_row();
+                if f.replace {
+                    ui.label("Remplacer par :");
+                    ui.add(TextEdit::singleline(&mut f.with).desired_width(260.0));
+                    ui.end_row();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut f.case, "Respecter la casse");
+                ui.checkbox(&mut f.word, "Mot entier");
+                ui.checkbox(&mut f.regex, "Expression régulière");
+            });
+            ui.horizontal(|ui| {
+                if ui.button("◀ Précédent").clicked() {
+                    act = Some(FindAct::Prev);
+                }
+                if ui.button("Suivant ▶").clicked() {
+                    act = Some(FindAct::Next);
+                }
+                if ui.button("Compter").clicked() {
+                    act = Some(FindAct::Count);
+                }
+            });
+            if f.replace {
+                ui.horizontal(|ui| {
+                    if ui.button("Remplacer").clicked() {
+                        act = Some(FindAct::Replace);
+                    }
+                    if ui.button("Tout remplacer").clicked() {
+                        act = Some(FindAct::ReplaceAll);
+                    }
+                    if ui.button("Tout remplacer (tous les onglets)").clicked() {
+                        act = Some(FindAct::ReplaceAllDocs);
+                    }
+                });
+            }
+            if !self.status.is_empty() {
+                ui.label(RichText::new(&self.status).weak());
+            }
+        });
+        self.find.open &= open;
+        if let Some(a) = act {
+            self.find_act(ctx, a);
+        }
+
+        if let Some(mut line) = self.goto.take() {
+            let mut keep = true;
+            let mut go = false;
+            let total = self.doc().buf.rope.len_lines();
+            egui::Window::new("Aller à la ligne").collapsible(false).resizable(false).open(&mut keep).show(ctx, |ui| {
+                ui.label(format!("Ligne (1 - {total}) :"));
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                let r = ui.text_edit_singleline(&mut line);
+                r.request_focus();
+                go = enter || ui.button("Aller").clicked();
+            });
+            if go {
+                if let Ok(n) = line.trim().parse::<usize>() {
+                    let d = self.doc_mut();
+                    let c = d.buf.line_start(n.clamp(1, total) - 1);
+                    d.buf.sel = Sel::caret(c);
+                    d.view.scroll_to_caret = true;
+                    self.focus_editor(ctx);
+                }
+            } else if keep {
+                self.goto = Some(line);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        ctx.set_theme(if self.cfg.dark { egui::Theme::Dark } else { egui::Theme::Light });
+
+        // Raccourcis consommés AVANT que l'éditeur ne voie les touches, et exécutés tout de suite
+        // pour que le focus (ex. champ Rechercher) change avant que l'éditeur ne lise la frappe.
+        let keys: Vec<Cmd> =
+            ctx.input_mut(|i| SHORTCUTS.iter().filter(|&&(m, k, _)| i.consume_key(m, k)).map(|s| s.2).collect());
+        let mut cmds = vec![];
+        let zoom = ctx.input(|i| i.zoom_delta());
+        if zoom > 1.0 {
+            cmds.push(Cmd::ZoomIn);
+        } else if zoom < 1.0 {
+            cmds.push(Cmd::ZoomOut);
+        }
+        for c in keys {
+            self.run(&ctx, c);
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        for p in dropped.iter().filter(|p| p.is_file()) {
+            self.open_path(p);
+        }
+
+        Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &mut cmds));
+        Panel::top("tabs").show(ui, |ui| self.tabs(ui));
+        Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
+        self.windows(&ctx);
+
+        for c in cmds {
+            self.run(&ctx, c);
+        }
+
+        let title = format!(
+            "{}{} - Notefast++",
+            if self.doc().dirty() { "*" } else { "" },
+            self.doc().path.as_ref().map_or_else(|| self.doc().title(), |p| p.display().to_string())
+        );
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let ok = (0..self.docs.len()).all(|i| self.confirm_close(i));
+            if ok {
+                self.save_config();
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]).with_drag_and_drop(true).with_title("Notefast++"),
+        ..Default::default()
+    };
+    eframe::run_native("Notefast++", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}

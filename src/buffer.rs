@@ -1,0 +1,332 @@
+//! Texte stocké dans une rope (édition en O(log n), même sur des centaines de Mo),
+//! sélection, annuler/rétablir groupé, et journal des lignes modifiées pour la vue.
+
+use ropey::Rope;
+
+/// Sélection en indices de caractères. `head` est le curseur, `anchor` l'autre bout.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Sel {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Sel {
+    pub fn caret(p: usize) -> Self {
+        Self { anchor: p, head: p }
+    }
+    pub fn range(self) -> (usize, usize) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+    pub fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+struct Tx {
+    id: u64,
+    edits: Vec<Edit>,
+    before: Sel,
+    after: Sel,
+    typing: bool,
+}
+
+/// Lignes touchées par une modification : `removed` lignes remplacées par `inserted` à partir de `line`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    pub line: usize,
+    pub removed: usize,
+    pub inserted: usize,
+}
+
+pub struct Buffer {
+    pub rope: Rope,
+    pub sel: Sel,
+    undo: Vec<Tx>,
+    redo: Vec<Tx>,
+    next_id: u64,
+    saved_id: u64,
+    /// Incrémenté à chaque modification (caches de recherche, etc.).
+    pub version: u64,
+    /// Modifications pas encore vues par la vue (coloration, retour à la ligne).
+    pub changes: Vec<Change>,
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+impl Buffer {
+    pub fn new(text: &str) -> Self {
+        Self { rope: Rope::from_str(text), sel: Sel::default(), undo: vec![], redo: vec![], next_id: 1, saved_id: 0, version: 0, changes: vec![] }
+    }
+
+    pub fn len(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.undo.last().map_or(0, |t| t.id) != self.saved_id
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_id = self.undo.last().map_or(0, |t| t.id);
+    }
+
+    /// Force l'état « modifié » (ex. changement d'encodage ou de fin de ligne).
+    pub fn mark_dirty(&mut self) {
+        self.saved_id = u64::MAX;
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    pub fn slice(&self, a: usize, b: usize) -> String {
+        self.rope.slice(a..b).to_string()
+    }
+
+    pub fn selected(&self) -> String {
+        let (a, b) = self.sel.range();
+        self.slice(a, b)
+    }
+
+    /// Texte de la ligne sans son saut de ligne.
+    pub fn line_text(&self, line: usize) -> String {
+        let mut s = self.rope.line(line).to_string();
+        if s.ends_with('\n') {
+            s.pop();
+        }
+        s
+    }
+
+    pub fn line_start(&self, line: usize) -> usize {
+        self.rope.line_to_char(line)
+    }
+
+    /// Fin de ligne, avant le `\n`.
+    pub fn line_end(&self, line: usize) -> usize {
+        let s = self.rope.line_to_char(line);
+        let l = self.rope.line(line);
+        s + l.len_chars() - usize::from(l.len_chars() > 0 && l.char(l.len_chars() - 1) == '\n')
+    }
+
+    pub fn line_of(&self, c: usize) -> usize {
+        self.rope.char_to_line(c.min(self.len()))
+    }
+
+    fn apply(&mut self, at: usize, remove_to: usize, insert: &str) -> Edit {
+        let removed = self.slice(at, remove_to);
+        let line = self.rope.char_to_line(at);
+        self.changes.push(Change { line, removed: removed.matches('\n').count(), inserted: insert.matches('\n').count() });
+        self.rope.remove(at..remove_to);
+        self.rope.insert(at, insert);
+        self.version += 1;
+        Edit { at, removed, inserted: insert.to_owned() }
+    }
+
+    /// Remplace `a..b` par `text` (un pas d'annulation), puis place la sélection.
+    pub fn replace(&mut self, a: usize, b: usize, text: &str, after: Sel) {
+        self.replace_tx(a, b, text, after, false);
+    }
+
+    fn replace_tx(&mut self, a: usize, b: usize, text: &str, after: Sel, typing: bool) {
+        let before = self.sel;
+        let e = self.apply(a, b, text);
+        self.sel = after;
+        self.redo.clear();
+        // Frappe continue : regroupée en un seul pas d'annulation (comme Notepad++).
+        if typing
+            && let Some(t) = self.undo.last_mut()
+            && t.typing
+            && t.id != self.saved_id
+            && t.after == before
+            && t.edits.last().is_some_and(|l| l.at + l.inserted.chars().count() == e.at && e.removed.is_empty())
+        {
+            t.edits.push(e);
+            t.after = after;
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.undo.push(Tx { id, edits: vec![e], before, after, typing });
+    }
+
+    /// Saisie : remplace la sélection par `s`.
+    pub fn insert(&mut self, s: &str) {
+        let (a, b) = self.sel.range();
+        let end = a + s.chars().count();
+        let typing = a == b && !s.contains('\n') && s.chars().count() == 1;
+        self.replace_tx(a, b, s, Sel::caret(end), typing);
+    }
+
+    pub fn backspace(&mut self, word: bool) {
+        let (a, b) = self.sel.range();
+        if a != b {
+            return self.replace(a, b, "", Sel::caret(a));
+        }
+        if a == 0 {
+            return;
+        }
+        let from = if word { self.word_left(a) } else { a - 1 };
+        self.replace(from, a, "", Sel::caret(from));
+    }
+
+    pub fn delete(&mut self, word: bool) {
+        let (a, b) = self.sel.range();
+        if a != b {
+            return self.replace(a, b, "", Sel::caret(a));
+        }
+        if a >= self.len() {
+            return;
+        }
+        let to = if word { self.word_right(a) } else { a + 1 };
+        self.replace(a, to, "", Sel::caret(a));
+    }
+
+    pub fn undo(&mut self) {
+        let Some(t) = self.undo.pop() else { return };
+        for e in t.edits.iter().rev() {
+            self.apply(e.at, e.at + e.inserted.chars().count(), &e.removed);
+        }
+        self.sel = t.before;
+        self.redo.push(t);
+    }
+
+    pub fn redo(&mut self) {
+        let Some(t) = self.redo.pop() else { return };
+        for e in &t.edits {
+            self.apply(e.at, e.at + e.removed.chars().count(), &e.inserted);
+        }
+        self.sel = t.after;
+        self.undo.push(t);
+    }
+
+    fn char_at(&self, i: usize) -> Option<char> {
+        (i < self.len()).then(|| self.rope.char(i))
+    }
+
+    pub fn word_left(&self, mut p: usize) -> usize {
+        while p > 0 && self.char_at(p - 1).is_some_and(|c| c.is_whitespace() && c != '\n') {
+            p -= 1;
+        }
+        if p > 0 && self.char_at(p - 1).is_some_and(is_word) {
+            while p > 0 && self.char_at(p - 1).is_some_and(is_word) {
+                p -= 1;
+            }
+            p
+        } else {
+            p.saturating_sub(1)
+        }
+    }
+
+    pub fn word_right(&self, mut p: usize) -> usize {
+        let n = self.len();
+        if self.char_at(p).is_some_and(is_word) {
+            while p < n && self.char_at(p).is_some_and(is_word) {
+                p += 1;
+            }
+        } else if p < n {
+            p += 1;
+        }
+        while p < n && self.char_at(p).is_some_and(|c| c.is_whitespace() && c != '\n') {
+            p += 1;
+        }
+        p
+    }
+
+    /// Mot sous la position (double-clic).
+    pub fn word_at(&self, p: usize) -> (usize, usize) {
+        let (mut a, mut b) = (p, p);
+        while a > 0 && self.char_at(a - 1).is_some_and(is_word) {
+            a -= 1;
+        }
+        while self.char_at(b).is_some_and(is_word) {
+            b += 1;
+        }
+        if a == b && b < self.len() { (p, p + 1) } else { (a, b) }
+    }
+
+    /// Applique une opération de `ops` sur les lignes de la sélection (plus une ligne de contexte
+    /// de chaque côté, pour monter/descendre) sans copier tout le document.
+    pub fn lines_op(&mut self, f: impl FnOnce(&str, (usize, usize)) -> (String, (usize, usize))) {
+        let (a, b) = self.sel.range();
+        let last = self.rope.len_lines() - 1;
+        let l0 = self.line_of(a).saturating_sub(1);
+        let l1 = (self.line_of(b) + 1).min(last);
+        let (start, end) = (self.line_start(l0), self.line_end(l1));
+        let region = self.slice(start, end);
+        let (out, (na, nb)) = f(&region, (a - start, b - start));
+        if out != region {
+            // Ne remplace que la partie réellement modifiée (undo et recoloration plus légers).
+            let pre = region.chars().zip(out.chars()).take_while(|(x, y)| x == y).count();
+            let (rl, ol) = (region.chars().count(), out.chars().count());
+            let suf = region.chars().rev().zip(out.chars().rev()).take(rl.min(ol) - pre).take_while(|(x, y)| x == y).count();
+            let mid: String = out.chars().skip(pre).take(ol - pre - suf).collect();
+            self.replace(start + pre, start + rl - suf, &mid, Sel { anchor: start + na, head: start + nb });
+        } else {
+            self.sel = Sel { anchor: start + na, head: start + nb };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_groups_and_undo() {
+        let mut b = Buffer::new("");
+        for c in ["a", "b", "c"] {
+            b.insert(c);
+        }
+        b.insert("\n");
+        b.insert("d");
+        assert_eq!(b.text(), "abc\nd");
+        assert!(b.dirty());
+        b.undo();
+        assert_eq!(b.text(), "abc\n");
+        b.undo();
+        assert_eq!(b.text(), "abc");
+        b.undo();
+        assert_eq!((b.text().as_str(), b.dirty()), ("", false));
+        b.redo();
+        assert_eq!((b.text().as_str(), b.sel), ("abc", Sel::caret(3)));
+    }
+
+    #[test]
+    fn save_point_and_changes() {
+        let mut b = Buffer::new("x\ny\nz");
+        b.sel = Sel { anchor: 1, head: 4 };
+        b.insert("Q");
+        assert_eq!(b.text(), "xQz");
+        assert_eq!(b.changes, vec![Change { line: 0, removed: 2, inserted: 0 }]);
+        b.mark_saved();
+        assert!(!b.dirty());
+        b.undo();
+        assert!(b.dirty());
+        b.redo();
+        assert!(!b.dirty());
+    }
+
+    #[test]
+    fn lines_op_and_words() {
+        let mut b = Buffer::new("a\nbb\ncc\nd");
+        b.sel = Sel::caret(3); // dans "bb"
+        b.lines_op(|s, sel| crate::ops::move_lines(s, sel, false));
+        assert_eq!((b.text().as_str(), b.sel), ("a\ncc\nbb\nd", Sel::caret(6)));
+        b.undo();
+        assert_eq!(b.text(), "a\nbb\ncc\nd");
+        let w = Buffer::new("foo_bar  baz");
+        assert_eq!(w.word_right(0), 9);
+        assert_eq!(w.word_left(12), 9);
+        assert_eq!(w.word_left(9), 0);
+        assert_eq!(w.word_at(5), (0, 7));
+        assert_eq!(w.line_end(0), 12);
+    }
+}
