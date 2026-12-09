@@ -12,6 +12,7 @@ mod grep;
 mod highlight;
 mod i18n;
 mod ops;
+mod shell;
 mod single;
 mod spell;
 mod update;
@@ -487,6 +488,8 @@ struct App {
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
     complete: Option<Complete>,
+    /// Intégration à l'Explorateur, lue dans le registre à la première ouverture du menu.
+    shell: Option<shell::State>,
     update: Update,
     /// Résultats des fils de mise à jour (vérification, installation).
     update_rx: Option<std::sync::mpsc::Receiver<Update>>,
@@ -549,6 +552,9 @@ impl App {
         let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         i18n::set(&cfg.ui_lang);
         set_keymap(&cfg.keys);
+        if !cfg!(test) && std::env::var_os("NOTEFAST_SNAPSHOT").is_none() {
+            std::thread::spawn(|| shell::refresh(t("Modifier avec Notefast++")));
+        }
         let update_rx = (cfg.check_updates && !cfg!(test) && std::env::var_os("NOTEFAST_SNAPSHOT").is_none()).then(|| {
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
@@ -590,6 +596,7 @@ impl App {
             recording: None,
             macro_steps: vec![],
             complete: None,
+            shell: None,
             update: Update::None,
             update_rx,
             relaunch: None,
@@ -1933,6 +1940,29 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
                 item(ui, Cmd::KeyBindings, cmds);
                 ui.checkbox(&mut self.cfg.check_updates, t("Rechercher les mises à jour au lancement"));
+                ui.menu_button(t("Intégration à Windows"), |ui| {
+                    let st = *self.shell.get_or_insert_with(shell::state);
+                    let (mut menu, mut open_with) = (st.menu, st.open_with);
+                    if ui.checkbox(&mut menu, t("« Modifier avec Notefast++ » dans le clic droit de l'Explorateur")).changed() {
+                        if !shell::set_menu(menu, t("Modifier avec Notefast++")) {
+                            self.status = t("Impossible de modifier le registre").into();
+                        }
+                        self.shell = None;
+                    }
+                    let r = ui.checkbox(&mut open_with, t("Proposer Notefast++ dans « Ouvrir avec » (texte et code)"));
+                    if r.on_hover_text(shell::EXTS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ")).changed() {
+                        if !shell::set_open_with(open_with) {
+                            self.status = t("Impossible de modifier le registre").into();
+                        }
+                        self.shell = None;
+                    }
+                    ui.separator();
+                    if ui.button(t("Choisir les applications par défaut…")).clicked() {
+                        shell::open_default_apps();
+                        ui.close();
+                    }
+                    ui.label(RichText::new(t("Windows demande de choisir soi-même l'application par défaut d'un type de fichier.")).weak().small());
+                });
                 ui.menu_button(t("Orthographe"), |ui| {
                     for (code, name) in [("", t("Langue de l'interface")), ("fr-FR", "Français"), ("en-US", "English"), ("en-GB", "English (UK)"), ("off", t("Désactivée"))] {
                         if ui.radio(self.cfg.spell == code, name).clicked() {
