@@ -25,6 +25,19 @@ pub fn dwidth(s: impl Iterator<Item = char>) -> usize {
     s.filter(|&c| c != '\n' && c != '\r').fold(0, |w, c| if c == '\t' { (w / TAB + 1) * TAB } else { w + 1 })
 }
 
+/// Décale les signets après une modification ; ceux des lignes supprimées remontent sur la
+/// ligne de la modification.
+fn shift_marks(marks: &mut Vec<usize>, ch: &crate::buffer::Change) {
+    for m in marks.iter_mut() {
+        if *m > ch.line + ch.removed {
+            *m = *m + ch.inserted - ch.removed;
+        } else if *m > ch.line {
+            *m = ch.line;
+        }
+    }
+    marks.dedup();
+}
+
 /// Largeurs affichées de toutes les lignes, en un seul passage sur les octets (bien plus rapide
 /// que de découper la rope ligne par ligne).
 fn measure_all(rope: &ropey::Rope) -> Vec<u32> {
@@ -126,6 +139,8 @@ pub struct View {
     pairs: bool,
     /// Sélection en colonne au clavier (Alt+Maj+flèches) : ancre et tête (ligne, colonne).
     col: Option<((usize, usize), (usize, usize))>,
+    /// Signets (numéros de ligne, triés). Suivent les lignes quand le texte change.
+    pub marks: Vec<usize>,
 }
 
 pub struct Settings<'a> {
@@ -157,6 +172,7 @@ impl View {
             rows_visible: 40,
             pairs: true,
             col: None,
+            marks: vec![],
         }
     }
 
@@ -166,6 +182,11 @@ impl View {
             return;
         }
         let mut recompute_max = false;
+        if !self.marks.is_empty() {
+            for ch in &buf.changes {
+                shift_marks(&mut self.marks, ch);
+            }
+        }
         // Beaucoup de modifications d'un coup (multi-curseur, remplacer tout) : un seul recalcul
         // global plutôt qu'un décalage par modification (qui serait quadratique).
         if buf.changes.len() > 64 {
@@ -554,8 +575,21 @@ impl View {
         }
 
         // Gouttière (fixe, ne défile pas horizontalement).
-        if set.line_numbers {
+        if set.line_numbers || !self.marks.is_empty() {
             painter.rect_filled(gutter_rect, 0.0, bg.gamma_multiply(0.92));
+        }
+        if !self.marks.is_empty() {
+            let accent = ui.visuals().hyperlink_color;
+            let rad = (row_h * 0.22).min(cw * 0.45);
+            let mut last = usize::MAX;
+            for rw in &rows {
+                if rw.line != last && self.marks.binary_search(&rw.line).is_ok() {
+                    painter.circle_filled(pos2(gutter_rect.left() + rad + 2.0, rw.y + row_h / 2.0), rad, accent);
+                }
+                last = rw.line;
+            }
+        }
+        if set.line_numbers {
             let mut last = usize::MAX;
             for rw in &rows {
                 if rw.line != last && rw.d0 == 0 {
@@ -1015,6 +1049,20 @@ mod tests {
 #[cfg(test)]
 mod measure {
     use super::*;
+
+    #[test]
+    fn marks_follow_edits() {
+        let mut buf = Buffer::new("a\nb\nc\nd\ne");
+        let mut v = View::new(&buf);
+        v.marks = vec![1, 3, 4];
+        buf.replace(0, 0, "x\ny\n", Sel::caret(0)); // 2 lignes insérées en tête
+        v.sync(&mut buf);
+        assert_eq!(v.marks, vec![3, 5, 6]);
+        let (a, b) = (buf.line_start(3), buf.line_start(5)); // supprime les lignes 3 et 4
+        buf.replace(a, b, "", Sel::caret(a));
+        v.sync(&mut buf);
+        assert_eq!(v.marks, vec![3, 4]);
+    }
 
     #[test]
     fn measure_all_matches_dwidth() {

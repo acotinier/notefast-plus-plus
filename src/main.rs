@@ -36,6 +36,7 @@ enum Cmd {
     Lines(ops::LineOp),
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
+    ToggleMark, NextMark, PrevMark, ClearMarks,
     Palette, GoAnything, Escape,
 }
 
@@ -47,6 +48,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
+            ToggleMark, NextMark, PrevMark, ClearMarks,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
         v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
@@ -98,6 +100,10 @@ impl Cmd {
             SelectAllOcc => "Sélectionner toutes les occurrences",
             CursorUp => "Ajouter un curseur au-dessus",
             CursorDown => "Ajouter un curseur en dessous",
+            ToggleMark => "Poser / retirer un signet",
+            NextMark => "Signet suivant",
+            PrevMark => "Signet précédent",
+            ClearMarks => "Effacer tous les signets",
             Palette => "Palette de commandes…",
             Escape => "Fermer le dialogue",
         }
@@ -132,6 +138,9 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
     (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
     (Modifiers::NONE, Key::F3, Cmd::FindNext),
+    (CTRL, Key::F2, Cmd::ToggleMark),
+    (Modifiers::SHIFT, Key::F2, Cmd::PrevMark),
+    (Modifiers::NONE, Key::F2, Cmd::NextMark),
     (CTRL, Key::G, Cmd::GoTo),
     (CTRL_SHIFT, Key::D, Cmd::SelectNext),
     (CTRL, Key::D, Cmd::Duplicate),
@@ -995,6 +1004,35 @@ impl App {
                 }
                 self.focus_editor(ctx);
             }
+            Cmd::ToggleMark => {
+                let d = self.doc_mut();
+                let l = d.buf.line_of(d.buf.sel.head);
+                match d.view.marks.binary_search(&l) {
+                    Ok(i) => _ = d.view.marks.remove(i),
+                    Err(i) => d.view.marks.insert(i, l),
+                }
+            }
+            Cmd::NextMark | Cmd::PrevMark => {
+                let d = self.doc_mut();
+                let l = d.buf.line_of(d.buf.sel.head);
+                let m = &d.view.marks;
+                // Boucle : après le dernier signet on revient au premier.
+                let target = if cmd == Cmd::NextMark {
+                    m.iter().find(|&&x| x > l).or(m.first())
+                } else {
+                    m.iter().rev().find(|&&x| x < l).or(m.last())
+                };
+                match target.copied() {
+                    Some(t) => {
+                        let p = d.buf.line_start(t);
+                        d.buf.extra.clear();
+                        d.buf.sel = Sel::caret(p);
+                        d.view.scroll_to_caret = true;
+                    }
+                    None => self.status = "Aucun signet (Ctrl+F2 pour en poser un)".into(),
+                }
+            }
+            Cmd::ClearMarks => self.doc_mut().view.marks.clear(),
             Cmd::CursorUp | Cmd::CursorDown => {
                 let d = self.doc_mut();
                 let up = cmd == Cmd::CursorUp;
@@ -1124,6 +1162,11 @@ impl App {
                 item(ui, Cmd::FindPrev, cmds);
                 item(ui, Cmd::GoTo, cmds);
                 item(ui, Cmd::GoAnything, cmds);
+                ui.menu_button("Signets", |ui| {
+                    for c in [Cmd::ToggleMark, Cmd::NextMark, Cmd::PrevMark, Cmd::ClearMarks] {
+                        item(ui, c, cmds);
+                    }
+                });
                 ui.separator();
                 item(ui, Cmd::Palette, cmds);
             });

@@ -1,6 +1,6 @@
 [package]
 name = "notefast"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Alexis (acotinier)"]
 description = "A fast, native text editor inspired by Notepad++, built in Rust for huge files"
