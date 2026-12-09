@@ -50,6 +50,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Customizable shortcuts** (Settings > Keyboard Shortcuts, or the palette): click a shortcut and press the new combination; a combination taken from another command moves to the new one. Changes are saved with the settings.
 - **Spell checking** with the dictionaries that come with Windows (nothing to download): mistakes in plain text, Markdown and LaTeX get a red wavy underline; right-click one for suggestions or to add the word to the dictionary. Settings > Spelling picks the language (the interface language by default) or turns it off. Code is not checked.
 - **Print and export to HTML** (File menu): the document with its colors and line numbers. Print opens the page in your browser with the print dialog, so you get its preview, margins and "Save as PDF"; export writes the page in the current theme.
+- **Updates in one click**: a button in the status bar when a new version is out; it downloads, verifies, replaces the exe and restarts with your tabs.
 - **Right-click menus**: the editor offers cut, copy, paste, comment, bookmark and fold; a tab offers close others, close to the right, copy path, show in Explorer and move to the other view.
 - **English and French interface**, following the Windows language.
 - **Word wrap**, line numbers, zoom (`Ctrl+wheel`), current-line highlight and bracket matching.
@@ -132,6 +133,8 @@ Download `notefast-x.y.z-windows-x64.exe` from the [Releases](https://github.com
 The exe is not code-signed, so Windows SmartScreen may warn on first launch. Choose "More info", then "Run anyway". Each release lists the SHA-256 of the exe, so you can check the download.
 
 Settings, session and unsaved-tab backups are stored in `%APPDATA%\Notefast++`.
+
+**Updates** (from 0.15.0): at startup the editor asks GitHub for the latest release. When there is a newer one, a button appears in the status bar; one click downloads it, checks its SHA-256, replaces the exe and restarts with your tabs. Settings > "Check for updates at startup" turns this off. The exe must be in a folder you can write to (not `Program Files`).
 
 ## Build from source
 
