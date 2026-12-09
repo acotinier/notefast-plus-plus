@@ -185,6 +185,15 @@ const PAIRS: &[(&str, &str)] = &[
     ("Aucun signet (Ctrl+F2 pour en poser un)", "No bookmarks (Ctrl+F2 to set one)"),
     ("Vue scindée", "Split View"),
     ("Langue de l'interface", "Interface Language"),
+    ("Couper", "Cut"),
+    ("Copier", "Copy"),
+    ("Coller", "Paste"),
+    ("Fermer les autres onglets", "Close Other Tabs"),
+    ("Fermer les onglets à droite", "Close Tabs to the Right"),
+    ("Copier le chemin complet", "Copy Full Path"),
+    ("Copier le nom du fichier", "Copy File Name"),
+    ("Afficher dans l'Explorateur", "Show in Explorer"),
+    ("Afficher dans l'autre vue", "Show in Other View"),
     ("Automatique", "Automatic"),
 ];
 
@@ -202,6 +211,15 @@ mod tests {
             n += 1;
         }
         assert!(n > 100, "{n}");
+        // Et aucun texte de la table n'apparaît sans t(…) : il resterait en français.
+        for (fr, _) in super::PAIRS {
+            let lit = format!("{:?}", fr);
+            for (i, _) in src.match_indices(&lit) {
+                let before = &src[..i];
+                let is_t = before.ends_with("t(") && !before[..before.len() - 2].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                assert!(is_t, "{lit} sans t(…) à l'octet {i}");
+            }
+        }
         for op in crate::ops::LineOp::ALL {
             assert!(super::lookup(op.label()).is_some(), "{}", op.label());
         }

@@ -310,6 +310,17 @@ impl Cmd {
 }
 
 #[derive(Clone, Copy)]
+enum TabAct {
+    Close,
+    CloseOthers,
+    CloseRight,
+    CopyPath,
+    CopyName,
+    Reveal,
+    OtherView,
+}
+
+#[derive(Clone, Copy)]
 enum FindAct { Next, Prev, Count, SelectAll, ListAll, InFiles, Replace, ReplaceAll, ReplaceAllDocs }
 
 struct App {
@@ -930,7 +941,7 @@ impl App {
                 }
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(Button::new("✕").frame(false)).on_hover_text("Fermer les résultats").clicked() {
+                if ui.add(Button::new("✕").frame(false)).on_hover_text(t("Fermer les résultats")).clicked() {
                     r.open = false;
                     r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -1264,19 +1275,6 @@ impl App {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        let ctx = ui.ctx().clone();
-        let item = |ui: &mut egui::Ui, cmd: Cmd, cmds: &mut Vec<Cmd>| {
-            let label = cmd.label();
-            let sc = match cmd {
-                Cmd::Undo => "Ctrl+Z".into(),
-                Cmd::Redo => "Ctrl+Y".into(),
-                Cmd::SelectAll => "Ctrl+A".into(),
-                _ => Self::shortcut_text(&ctx, cmd),
-            };
-            if ui.add(Button::new(label).shortcut_text(sc)).clicked() {
-                cmds.push(cmd);
-            }
-        };
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(t("Fichier"), |ui| {
                 item(ui, Cmd::New, cmds);
@@ -1412,7 +1410,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     }
                 });
                 ui.checkbox(&mut self.cfg.hot_exit, t("Mémoriser les documents non enregistrés"))
-                    .on_hover_text("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage.");
+                    .on_hover_text(t("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage."));
             });
             ui.menu_button(t("Encodage"), |ui| {
                 let d = &mut self.docs[self.active];
@@ -1453,7 +1451,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
-        let (mut close, mut new) = (None, false);
+        let (mut close, mut new, mut tab_act) = (None, false, None);
         ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -1490,16 +1488,35 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     if r.middle_clicked() {
                         close = Some(i);
                     }
-                    if let Some(path) = &d.path {
-                        r.on_hover_text(path.display().to_string());
-                    }
+                    let r = match &d.path {
+                        Some(path) => r.on_hover_text(path.display().to_string()),
+                        None => r,
+                    };
+                    r.context_menu(|ui| {
+                        let mut b = |ui: &mut egui::Ui, label: &str, act: TabAct, enabled: bool| {
+                            if ui.add_enabled(enabled, Button::new(label)).clicked() {
+                                tab_act = Some((i, act));
+                                ui.close();
+                            }
+                        };
+                        let file = d.path.is_some();
+                        b(ui, t("Fermer"), TabAct::Close, true);
+                        b(ui, t("Fermer les autres onglets"), TabAct::CloseOthers, true);
+                        b(ui, t("Fermer les onglets à droite"), TabAct::CloseRight, true);
+                        ui.separator();
+                        b(ui, t("Copier le chemin complet"), TabAct::CopyPath, file);
+                        b(ui, t("Copier le nom du fichier"), TabAct::CopyName, true);
+                        b(ui, t("Afficher dans l'Explorateur"), TabAct::Reveal, file);
+                        ui.separator();
+                        b(ui, t("Afficher dans l'autre vue"), TabAct::OtherView, true);
+                    });
                 }
                 let (rect, r) = ui.allocate_exact_size(vec2(30.0, 32.0), Sense::click());
                 if r.hovered() {
                     ui.painter().rect_filled(rect.shrink(4.0), 5.0, theme::mix(pal.panel, pal.fg, 0.10));
                 }
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(18.0), pal.muted);
-                new = r.on_hover_text("Nouveau (Ctrl+N)").clicked();
+                new = r.on_hover_text(t("Nouveau (Ctrl+N)")).clicked();
                 // Double-clic dans la zone vide de la barre : nouveau document, comme Notepad++.
                 let rest = ui.available_rect_before_wrap();
                 new |= ui.allocate_rect(rest, Sense::click()).double_clicked();
@@ -1510,6 +1527,45 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         }
         if new {
             self.new_doc();
+        }
+        if let Some((i, act)) = tab_act {
+            self.tab_action(ui.ctx(), i, act);
+        }
+    }
+
+    fn tab_action(&mut self, ctx: &egui::Context, i: usize, act: TabAct) {
+        let path = self.docs[i].path.clone();
+        match act {
+            TabAct::Close => _ = self.close(i),
+            // De droite à gauche : les indices restant à fermer ne bougent pas.
+            TabAct::CloseOthers | TabAct::CloseRight => {
+                let keep = self.docs[i].uid;
+                let from = if matches!(act, TabAct::CloseRight) { i + 1 } else { 0 };
+                for j in (from..self.docs.len()).rev() {
+                    if self.docs[j].uid != keep && !self.close(j) {
+                        break; // l'utilisateur a annulé
+                    }
+                }
+                if let Some(k) = self.docs.iter().position(|d| d.uid == keep) {
+                    self.active = k;
+                }
+            }
+            TabAct::CopyPath => ctx.copy_text(path.map(|p| p.display().to_string()).unwrap_or_default()),
+            TabAct::CopyName => ctx.copy_text(self.docs[i].title()),
+            TabAct::Reveal => {
+                if let Some(p) = path {
+                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                }
+            }
+            TabAct::OtherView => {
+                if self.docs.len() < 2 {
+                    self.new_doc();
+                }
+                if i == self.active {
+                    self.active = (i + 1) % self.docs.len();
+                }
+                self.other = Some(self.docs[i].uid);
+            }
         }
     }
 
@@ -1531,7 +1587,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             ui.spacing_mut().item_spacing.x = 14.0;
             if self.recording.is_some() {
                 ui.label(RichText::new("● REC").color(Color32::from_rgb(230, 70, 70)).size(12.5).strong())
-                    .on_hover_text("Enregistrement de macro : Ctrl+Maj+R pour arrêter");
+                    .on_hover_text(t("Enregistrement de macro : Ctrl+Maj+R pour arrêter"));
             }
             ui.label(weak(format!("Ln {}, Col {}", line + 1, col)));
             if cursors > 1 {
@@ -1544,7 +1600,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             if let Some(p) = progress.filter(|_| b_lines > 50_000) {
                 if p < 1.0 {
                     ui.add(egui::ProgressBar::new(p).desired_width(90.0).desired_height(10.0).fill(pal.accent.gamma_multiply(0.7)))
-                        .on_hover_text("Coloration syntaxique en arrière-plan");
+                        .on_hover_text(t("Coloration syntaxique en arrière-plan"));
                 }
             }
             if !self.status.is_empty() {
@@ -1628,7 +1684,44 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
         let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close };
-        d.view.show(ui, editor_id(d.uid), &mut d.buf, &set);
+        let uid = d.uid;
+        let resp = d.view.show(ui, editor_id(uid), &mut d.buf, &set);
+        // Clic droit dans l'autre panneau de la vue scindée : les commandes visent ce document.
+        if resp.secondary_clicked() && i != self.active {
+            self.active = i;
+        }
+        let mut cmds = vec![];
+        resp.context_menu(|ui| {
+            ui.set_min_width(220.0);
+            item(ui, Cmd::Undo, &mut cmds);
+            item(ui, Cmd::Redo, &mut cmds);
+            ui.separator();
+            for (label, sc, vc) in [
+                (t("Couper"), "Ctrl+X", ViewportCommand::RequestCut),
+                (t("Copier"), "Ctrl+C", ViewportCommand::RequestCopy),
+                (t("Coller"), "Ctrl+V", ViewportCommand::RequestPaste),
+            ] {
+                if ui.add(Button::new(label).shortcut_text(sc)).clicked() {
+                    // Le presse-papiers passe par la fenêtre : l'éditeur reçoit l'événement à l'image suivante.
+                    ui.memory_mut(|m| m.request_focus(editor_id(uid)));
+                    ui.ctx().send_viewport_cmd(vc);
+                }
+            }
+            item(ui, Cmd::SelectAll, &mut cmds);
+            ui.separator();
+            for c in [Cmd::Comment, Cmd::Duplicate, Cmd::Upper, Cmd::Lower] {
+                item(ui, c, &mut cmds);
+            }
+            ui.separator();
+            for c in [Cmd::ToggleMark, Cmd::Fold, Cmd::SelectAllOcc] {
+                item(ui, c, &mut cmds);
+            }
+        });
+        let ctx = ui.ctx().clone();
+        for c in cmds {
+            self.run(&ctx, c);
+            self.focus_editor(&ctx);
+        }
     }
 
     fn palette_items(&self) -> Vec<(String, String, PalItem)> {
@@ -1767,7 +1860,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     ui.label(t("Dossier :"));
                     ui.horizontal(|ui| {
                         ui.add(TextEdit::singleline(&mut f.dir).desired_width(228.0));
-                        if ui.button("…").on_hover_text("Choisir un dossier").clicked()
+                        if ui.button("…").on_hover_text(t("Choisir un dossier")).clicked()
                             && let Some(d) = FileDialog::new().set_directory(&f.dir).pick_folder()
                         {
                             f.dir = d.display().to_string();
@@ -1775,7 +1868,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     });
                     ui.end_row();
                     ui.label(t("Fichiers :"));
-                    ui.add(TextEdit::singleline(&mut f.filters).hint_text("tous   (ex. *.rs *.toml)").desired_width(260.0));
+                    ui.add(TextEdit::singleline(&mut f.filters).hint_text(t("tous   (ex. *.rs *.toml)")).desired_width(260.0));
                     ui.end_row();
                 } else if f.replace {
                     ui.label(t("Remplacer par :"));
@@ -1805,10 +1898,10 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 if ui.button(t("Compter")).clicked() {
                     act = Some(FindAct::Count);
                 }
-                if ui.button(t("Tout sélectionner")).on_hover_text("Un curseur par occurrence (multi-curseur)").clicked() {
+                if ui.button(t("Tout sélectionner")).on_hover_text(t("Un curseur par occurrence (multi-curseur)")).clicked() {
                     act = Some(FindAct::SelectAll);
                 }
-                if ui.button(t("Tout lister")).on_hover_text("Lignes trouvées dans un panneau en bas").clicked() {
+                if ui.button(t("Tout lister")).on_hover_text(t("Lignes trouvées dans un panneau en bas")).clicked() {
                     act = Some(FindAct::ListAll);
                 }
             }); }
@@ -2001,6 +2094,19 @@ fn select_matches(d: &mut Document, matches: impl Iterator<Item = (usize, usize)
     n
 }
 
+/// Entrée de menu : libellé, raccourci, et la commande est ajoutée à `cmds` au clic.
+fn item(ui: &mut egui::Ui, cmd: Cmd, cmds: &mut Vec<Cmd>) {
+    let sc = match cmd {
+        Cmd::Undo => "Ctrl+Z".into(),
+        Cmd::Redo => "Ctrl+Y".into(),
+        Cmd::SelectAll => "Ctrl+A".into(),
+        _ => App::shortcut_text(ui.ctx(), cmd),
+    };
+    if ui.add(Button::new(cmd.label()).shortcut_text(sc)).clicked() {
+        cmds.push(cmd);
+    }
+}
+
 fn format_shortcut(m: Modifiers, k: Key) -> String {
     let mut s = String::new();
     if m.command || m.ctrl {
@@ -2132,6 +2238,24 @@ mod tests {
         assert_eq!(app.doc().buf.text(), "aaaa\nbb\ncc");
         frame(&mut app, key(Key::R, CTRL));
         assert_eq!(app.doc().buf.text(), "aaaa\nbbbb\ncc");
+    }
+
+    #[test]
+    fn tab_menu_close_others_and_right() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        while app.docs.len() < 5 {
+            app.new_doc();
+        }
+        let uids: Vec<u64> = app.docs.iter().map(|d| d.uid).collect();
+        app.tab_action(&ctx, 2, TabAct::CloseRight);
+        assert_eq!(app.docs.iter().map(|d| d.uid).collect::<Vec<_>>(), uids[..3]);
+        app.tab_action(&ctx, 1, TabAct::CloseOthers);
+        assert_eq!(app.docs.iter().map(|d| d.uid).collect::<Vec<_>>(), [uids[1]]);
+        assert_eq!(app.active, 0);
+        app.tab_action(&ctx, 0, TabAct::OtherView); // un seul onglet : un nouveau est créé
+        assert_eq!(app.docs.len(), 2);
+        assert_eq!(app.other, Some(uids[1]));
     }
 
     /// Vue scindée dans l'application complète, sans fenêtre : clic dans le panneau de droite,

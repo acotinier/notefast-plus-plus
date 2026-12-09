@@ -44,6 +44,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - sort lines (A→Z, Z→A, case-insensitive, natural order);
   - remove duplicate or empty lines;
   - join lines, trim spaces, convert tabs ↔ spaces.
+- **Right-click menus**: the editor offers cut, copy, paste, comment, bookmark and fold; a tab offers close others, close to the right, copy path, show in Explorer and move to the other view.
 - **English and French interface**, following the Windows language.
 - **Word wrap**, line numbers, zoom (`Ctrl+wheel`), current-line highlight and bracket matching.
 

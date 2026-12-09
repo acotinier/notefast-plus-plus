@@ -468,7 +468,8 @@ impl View {
         buf.line_start(l) + char_of_dcol(&text, d)
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, id: Id, buf: &mut Buffer, set: &Settings) {
+    /// Dessine l'éditeur et traite la souris et le clavier. Renvoie la zone de texte (menu clic droit).
+    pub fn show(&mut self, ui: &mut egui::Ui, id: Id, buf: &mut Buffer, set: &Settings) -> egui::Response {
         self.sync(buf);
         self.pairs = set.auto_close;
         let font = FontId::monospace(set.font_size);
@@ -847,6 +848,7 @@ impl View {
             }
             painter.rect_filled(thumb, 4.0, ui.visuals().widgets.inactive.bg_fill);
         }
+        resp
     }
 
     /// Position (caractère) sous le point `p`.
@@ -1386,7 +1388,7 @@ mod input {
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
                 let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true };
-                view.show(ui, id, buf, &set);
+                let _ = view.show(ui, id, buf, &set);
             });
         };
         run(vec![], &mut buf, &mut view);
@@ -1412,7 +1414,7 @@ mod input {
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
                 let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true };
-                view.show(ui, id, buf, &set);
+                let _ = view.show(ui, id, buf, &set);
             });
         };
         run(vec![], &mut buf, &mut view, false);
