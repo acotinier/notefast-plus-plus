@@ -49,7 +49,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -61,7 +61,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -116,6 +116,9 @@ impl Cmd {
             Complete => t("Compléter le mot"),
             Compare => t("Comparer avec l'onglet précédent"),
             KeyBindings => t("Raccourcis clavier…"),
+            About => t("À propos de Notefast++"),
+            CheckUpdate => t("Rechercher une mise à jour"),
+            Licenses => t("Licences open source…"),
             Print => t("Imprimer…"),
             ExportHtml => t("Exporter en HTML…"),
             ExportPdf => t("Exporter en PDF…"),
@@ -269,6 +272,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::B, Cmd::GotoBrace),
     (CTRL_SHIFT, Key::E, Cmd::ToggleFolder),
     (CTRL_SHIFT, Key::K, Cmd::CodeShot),
+    (Modifiers::NONE, Key::F1, Cmd::About),
     (CTRL_SHIFT, Key::M, Cmd::MdPreview),
     (Modifiers::ALT, Key::C, Cmd::ColumnEditor),
     (Modifiers::NONE, Key::F5, Cmd::InsertDate),
@@ -304,6 +308,8 @@ struct Compare {
 
 enum Update {
     None,
+    /// Recherche demandée à la main, et pas de version plus récente.
+    Latest,
     Available(update::Release),
     Installing(String),
     Installed(PathBuf),
@@ -548,6 +554,10 @@ struct App {
     hex: std::collections::HashSet<u64>,
     hex_bytes: ((u64, u64), Arc<Vec<u8>>),
     hex_edit: HashMap<u64, HexEdit>,
+    about: bool,
+    /// Fenêtre des licences : ouverte, et son texte (préparé à la première ouverture).
+    licenses: Option<Vec<String>>,
+    about_icon: Option<egui::TextureHandle>,
     status: String,
     /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
     status_seen: (String, f64),
@@ -676,6 +686,9 @@ impl App {
             hex: Default::default(),
             hex_bytes: ((0, u64::MAX), Default::default()),
             hex_edit: HashMap::new(),
+            about: false,
+            licenses: None,
+            about_icon: None,
             status: String::new(),
             status_seen: (String::new(), 0.0),
             closed: vec![],
@@ -2009,6 +2022,100 @@ impl App {
         }
     }
 
+/// À propos : nom, version, auteur, licence, liens ; mise à jour, informations, licences tierces.
+    fn about_ui(&mut self, ctx: &egui::Context) {
+        if !self.about {
+            return;
+        }
+        let pal = self.pal();
+        let icon = self
+            .about_icon
+            .get_or_insert_with(|| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], include_bytes!("../assets/icon_64.rgba"));
+                ctx.load_texture("about_icon", img, egui::TextureOptions::LINEAR)
+            })
+            .clone();
+        let mut open = true;
+        let mut cmds = vec![];
+        egui::Window::new(t("À propos de Notefast++")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            dialog_look(ui, &pal);
+            ui.set_width(400.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                ui.add(egui::Image::new(&icon).fit_to_exact_size(vec2(64.0, 64.0)));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Notefast++").size(24.0).strong().color(pal.fg));
+                ui.label(RichText::new(tf!("Version {} (64 bits)", "Version {} (64-bit)", env!("CARGO_PKG_VERSION"))).color(pal.muted));
+                ui.add_space(8.0);
+                ui.label(t("Un éditeur de texte et de code rapide et natif pour Windows, inspiré de Notepad++, écrit en Rust."));
+                ui.add_space(8.0);
+                ui.label(RichText::new(tf!("Créé par {}", "Created by {}", AUTHOR)).strong());
+                ui.label(RichText::new(tf!("© 2026 {} · Licence MIT", "© 2026 {} · MIT License", AUTHOR)).color(pal.muted).small());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // Centrer une rangée de liens : largeur connue d'avance à peu près.
+                    ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
+                    for (label, url) in [(t("Site"), REPO_URL.to_string()), (t("Notes de version"), release_url()), (t("Signaler un problème"), format!("{REPO_URL}/issues/new"))] {
+                        if ui.link(label).on_hover_text(&url).clicked() {
+                            open_url(&url);
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 390.0).max(0.0) / 2.0);
+                    if primary(ui, &pal, t("Rechercher une mise à jour")).clicked() {
+                        cmds.push(Cmd::CheckUpdate);
+                    }
+                    if ui.button(t("Copier les informations")).on_hover_text(t("Version, Windows, installation : utile pour signaler un problème")).clicked() {
+                        ui.ctx().copy_text(debug_info());
+                        cmds.push(Cmd::Escape);
+                    }
+                    if ui.button(t("Licences…")).clicked() {
+                        cmds.push(Cmd::Licenses);
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new(t("Construit avec Rust, egui, syntect et ropey, et d'autres composants open source.")).color(pal.muted).small());
+            });
+        });
+        if cmds.contains(&Cmd::Escape) {
+            self.status = t("Informations copiées").into();
+        }
+        for c in cmds.into_iter().filter(|&c| c != Cmd::Escape) {
+            self.run(ctx, c);
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            open = false;
+        }
+        self.about = open && self.about;
+    }
+
+    /// Licences des composants open source compilés dans l'exe, et des syntaxes et thèmes intégrés.
+    fn licenses_ui(&mut self, ctx: &egui::Context) {
+        let Some(lines) = &self.licenses else { return };
+        let pal = self.pal();
+        let mut open = true;
+        let view = ctx.content_rect();
+        let size = [760.0f32.min(view.width() - 40.0), 560.0f32.min(view.height() - 110.0)];
+        egui::Window::new(t("Licences open source")).open(&mut open).collapsible(false).resizable(true).default_size(size).show(ctx, |ui| {
+            dialog_look(ui, &pal);
+            ui.label(RichText::new(t("Notefast++ est distribué sous licence MIT. Il contient les composants suivants, avec leurs licences :")).color(pal.muted));
+            ui.add_space(6.0);
+            let font = egui::FontId::monospace(12.0);
+            let row_h = ui.fonts_mut(|f| f.row_height(&font));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ScrollArea::both().auto_shrink(false).show_rows(ui, row_h, lines.len(), |ui, range| {
+                for l in &lines[range] {
+                    ui.add(egui::Label::new(RichText::new(l).font(font.clone()).color(pal.fg)).extend());
+                }
+            });
+        });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) && !self.about {
+            self.licenses = None;
+        }
+    }
+
     fn folder_ui(&mut self, ui: &mut egui::Ui, root: &Path) {
         let pal = self.pal();
         ui.horizontal(|ui| {
@@ -2313,6 +2420,18 @@ impl App {
             Cmd::ToggleIndentGuides => self.cfg.indent_guides ^= true,
             Cmd::ToggleMinimap => self.cfg.minimap ^= true,
             Cmd::MdPreview => self.cfg.md_preview ^= true,
+            Cmd::About => self.about = true,
+            Cmd::Licenses => self.licenses = Some(licenses_text()),
+            Cmd::CheckUpdate => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(update::check(env!("CARGO_PKG_VERSION")).map_or(Update::Latest, Update::Available));
+                    ctx.request_repaint();
+                });
+                self.update_rx = Some(rx);
+                self.status = t("Recherche d'une mise à jour…").into();
+            }
             Cmd::HexView => {
                 let uid = self.doc().uid;
                 if self.hex.contains(&uid) {
@@ -2757,6 +2876,21 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     });
                 }
             });
+            ui.menu_button("?", |ui| {
+                item(ui, Cmd::KeyBindings, cmds);
+                item(ui, Cmd::Palette, cmds);
+                ui.separator();
+                item(ui, Cmd::CheckUpdate, cmds);
+                for (label, url) in [(t("Notes de version"), release_url()), (t("Signaler un problème…"), format!("{REPO_URL}/issues/new")), (t("Site de Notefast++"), REPO_URL.into())] {
+                    if ui.button(label).clicked() {
+                        open_url(&url);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                item(ui, Cmd::Licenses, cmds);
+                item(ui, Cmd::About, cmds);
+            });
         });
     }
 
@@ -3199,8 +3333,12 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         }
         let pal = self.pal();
         let badge = |text: String| RichText::new(text).color(Color32::WHITE).size(12.5).strong();
+        if matches!(self.update, Update::Latest) {
+            self.status = tf!("Notefast++ {} est à jour", "Notefast++ {} is up to date", env!("CARGO_PKG_VERSION"));
+            self.update = Update::None;
+        }
         match &self.update {
-            Update::None | Update::Installed(_) => {}
+            Update::None | Update::Latest | Update::Installed(_) => {}
             Update::Available(r) => {
                 let b = ui.add(Button::new(badge(tf!("Mise à jour {} disponible", "Update to {} available", r.version))).fill(pal.accent).corner_radius(8.0));
                 let b = b.on_hover_text(t("Télécharger, installer et relancer (les onglets sont conservés)"));
@@ -3402,6 +3540,8 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
     fn windows(&mut self, ctx: &egui::Context) {
         self.palette_ui(ctx);
         self.shot_ui(ctx);
+        self.about_ui(ctx);
+        self.licenses_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
         // En haut à droite, sous les onglets, comme dans la plupart des éditeurs (déplaçable par le fond).
@@ -4124,6 +4264,53 @@ fn md_code(ui: &mut egui::Ui, ss: &SyntaxSet, tag: &str, th: &Theme, jobs: &MdJo
     });
 }
 
+const REPO_URL: &str = "https://github.com/acotinier/notefast-plus-plus";
+const AUTHOR: &str = "Alexis (acotinier)";
+
+fn release_url() -> String {
+    format!("{REPO_URL}/releases/tag/v{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Adresse web dans le navigateur par défaut.
+fn open_url(url: &str) {
+    if url.starts_with("https://") {
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    }
+}
+
+/// Copiée depuis « À propos » pour signaler un problème : version, Windows, type d'installation.
+fn debug_info() -> String {
+    use std::os::windows::process::CommandExt;
+    let reg = |v: &str| {
+        std::process::Command::new("reg")
+            .args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "/v", v])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().last().map(String::from))
+            .unwrap_or_default()
+    };
+    let installed = std::env::current_exe().ok().zip(std::env::var_os("LOCALAPPDATA")).is_some_and(|(e, l)| e.starts_with(PathBuf::from(l).join("Programs")));
+    format!(
+        "Notefast++ {} (64-bit, {})\nWindows {} (build {})\nInterface: {}",
+        env!("CARGO_PKG_VERSION"),
+        if installed { "installed" } else { "portable" },
+        reg("DisplayVersion"),
+        reg("CurrentBuild"),
+        if i18n::en() { "English" } else { "Français" },
+    )
+}
+
+/// Le fichier des licences (assets/licenses.py), puis celles des syntaxes et thèmes de two-face.
+fn licenses_text() -> Vec<String> {
+    let mut s = include_str!("../assets/third-party.txt").to_string();
+    let ack = two_face::acknowledgement::listing();
+    for l in ack.for_syntaxes().iter().chain(ack.for_themes()) {
+        s += &format!("\n{}\n\nSyntax and theme definitions bundled by two-face: {}\n\n{}\n", "=".repeat(78), l.rel_path.display(), l.text.trim());
+    }
+    s.lines().map(String::from).collect()
+}
+
 fn is_markdown(lang: &str) -> bool {
     lang.to_lowercase().starts_with("markdown")
 }
@@ -4208,6 +4395,27 @@ mod tests {
         std::fs::write(&page, export::html(include_str!("tree.rs"), "tree.rs", &ss, "Rust", th, false)).unwrap();
         print_pdf(&exe, &page, &out).unwrap();
         assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn about_and_licenses() {
+        let lic = licenses_text();
+        assert!(lic.len() > 1000);
+        for c in ["egui ", "syntect ", "ropey ", "Oniguruma", "UBUNTU FONT LICENCE", "two-face"] {
+            assert!(lic.iter().any(|l| l.contains(c)), "{c}");
+        }
+        // Le fichier suit Cargo.lock : la version d'egui qui y figure est celle compilée.
+        let lock = include_str!("../Cargo.lock");
+        let egui = lock.split("name = \"egui\"\nversion = \"").nth(1).unwrap().split('"').next().unwrap();
+        assert!(lic.iter().any(|l| l.starts_with(&format!("egui {egui} - "))), "assets/third-party.txt : relancer assets/licenses.py");
+        assert!(debug_info().starts_with(&format!("Notefast++ {}", env!("CARGO_PKG_VERSION"))));
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        app.run(&ctx, Cmd::About);
+        app.run(&ctx, Cmd::Licenses);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        assert!(app.about && app.licenses.is_some());
     }
 
     #[test]

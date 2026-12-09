@@ -10,4 +10,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Licences tierces à jour
+        run: python assets/licenses.py --check
       - run: cargo test --release

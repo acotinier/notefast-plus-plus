@@ -53,6 +53,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Change history** in the margin, as in Notepad++: orange for lines changed since the last save, green for lines changed and saved.
 - **Links**: `Ctrl+click` on an address (`https://…`, `www.…`) opens it in your browser; holding `Ctrl` underlines it.
 - **Column editor** (`Alt+C`): insert the same text, or numbers that count up (start, step, leading zeros), at every cursor, or down the column from the caret to the end of the file.
+- **About and help** (`?` menu, `F1`): version, author and license, links to the release notes and to report a problem, a manual update check, a button that copies the version and Windows build for bug reports, and the licenses of every open source component built in.
 - **Small things that save time**:
   - `Ctrl+C` / `Ctrl+X` with nothing selected copy or cut the whole line, and pasting it puts it back above the current line;
   - drag tabs to reorder them;

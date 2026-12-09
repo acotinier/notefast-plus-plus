@@ -13,6 +13,11 @@ AppVersion={#AppVersion}
 AppVerName=Notefast++ {#AppVersion}
 AppPublisher=Alexis (acotinier)
 AppPublisherURL=https://github.com/acotinier/notefast-plus-plus
+AppCopyright=© 2026 Alexis (acotinier). MIT License.
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany=Alexis (acotinier)
+VersionInfoDescription=Notefast++ Setup
+VersionInfoProductName=Notefast++
 AppSupportURL=https://github.com/acotinier/notefast-plus-plus/issues
 DefaultDirName={localappdata}\Programs\Notefast++
 DisableProgramGroupPage=yes
@@ -52,6 +57,8 @@ Name: "openwith"; Description: "{cm:OpenWith}"; GroupDescription: "{cm:Integrati
 
 [Files]
 Source: "..\target\release\notefast.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+Source: "..\assets\third-party.txt"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"
 
 [Icons]
 Name: "{autoprograms}\Notefast++"; Filename: "{app}\notefast.exe"
