@@ -2052,7 +2052,12 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         let mut act = None;
         let mut open = self.find.open;
         let title = if self.find.files { t("Rechercher dans les fichiers") } else if self.find.replace { t("Remplacer") } else { t("Rechercher") };
-        egui::Window::new(title).id(Id::unique("find")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        // En haut à droite, sous les onglets, comme dans la plupart des éditeurs (déplaçable).
+        let top_right = pos2(ctx.content_rect().right() - 24.0, 64.0);
+        let border = self.pal().border;
+        egui::Window::new(title).id(Id::unique("find")).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::RIGHT_TOP).default_pos(top_right).show(ctx, |ui| {
+            // Champs et cases bordés : sans bordure ils se fondent dans la fenêtre des thèmes sombres.
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, border);
             let f = &mut self.find;
             ui.horizontal(|ui| {
                 if ui.selectable_label(!f.replace && !f.files, t("Rechercher")).clicked() {
@@ -2152,7 +2157,9 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             let mut keep = true;
             let mut go = false;
             let total = self.doc().buf.rope.len_lines();
-            egui::Window::new(t("Aller à la ligne")).collapsible(false).resizable(false).open(&mut keep).show(ctx, |ui| {
+            let border = self.pal().border;
+            egui::Window::new(t("Aller à la ligne")).collapsible(false).resizable(false).open(&mut keep).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0)).show(ctx, |ui| {
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, border);
                 ui.label(tf!("Ligne (1 - {total}) :", "Line (1 - {total}):"));
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 let r = ui.text_edit_singleline(&mut line);
