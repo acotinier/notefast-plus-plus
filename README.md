@@ -7,7 +7,7 @@ A fast, lightweight text and code editor for Windows, written in Rust.<br>
 Opens a 250&nbsp;MB file in about a second, stays smooth while you type in it, and never loses unsaved work.
 </p>
 
-<p align="center"><img src="docs/multicursor.jpg" alt="Multi-cursor editing in Notefast++" width="820"></p>
+<p align="center"><img src="docs/multicursor.png" alt="Multi-cursor editing: every occurrence of a word selected" width="820"></p>
 
 ## Why
 
@@ -48,8 +48,10 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Word wrap**, line numbers, zoom (`Ctrl+wheel`), current-line highlight and bracket matching.
 
 <p align="center">
-<img src="docs/palette.jpg" alt="Command palette" width="49%">
-<img src="docs/light.jpg" alt="GitHub light theme" width="49%">
+<img src="docs/main.png" alt="Folded code and bookmarks" width="49%">
+<img src="docs/split.png" alt="Split view" width="49%">
+<img src="docs/palette.png" alt="Command palette" width="49%">
+<img src="docs/light.png" alt="GitHub light theme" width="49%">
 </p>
 
 ## Performance
@@ -130,6 +132,7 @@ cargo build --release
 ```
 
 The binary is written to `target/release/notefast.exe`. Run the tests with `cargo test`.
+`python docs/snapshot.py` regenerates the screenshots above; it uses a temporary settings folder, so your own session is not touched.
 
 ## Not there yet
 

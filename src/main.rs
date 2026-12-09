@@ -806,6 +806,10 @@ impl App {
         }
         let steps = self.macro_steps.clone();
         let mut runs = 0;
+        let mark = self.doc().buf.undo_mark();
+        // Presse-papiers de la lecture : un Ctrl+V rejoué colle ce que la macro vient de copier
+        // dans cette passe, pas le texte copié pendant l'enregistrement.
+        let mut clip: Option<String> = None;
         loop {
             let before = (self.doc().buf.line_of(self.doc().buf.sel.head), self.doc().buf.sel.head);
             for st in &steps {
@@ -813,7 +817,15 @@ impl App {
                     Step::Cmd(c) => self.run(ctx, *c),
                     Step::Ev(e) => {
                         let d = self.doc_mut();
-                        d.view.play(ctx, &mut d.buf, e.clone());
+                        let e = match e {
+                            egui::Event::Copy | egui::Event::Cut => {
+                                clip = Some(d.buf.copy_text()).filter(|t| !t.is_empty()).or(clip);
+                                e.clone()
+                            }
+                            egui::Event::Paste(_) if clip.is_some() => egui::Event::Paste(clip.clone().unwrap()),
+                            _ => e.clone(),
+                        };
+                        d.view.play(ctx, &mut d.buf, e);
                     }
                 }
             }
@@ -824,10 +836,48 @@ impl App {
                 break;
             }
         }
+        // Une seule annulation (Ctrl+Z) défait toute la lecture.
+        self.doc_mut().buf.merge_undo_since(mark);
         if to_end {
             self.status = tf!("Macro rejouée {runs} fois", "Macro played {runs} time(s)");
         }
         self.doc_mut().view.scroll_to_caret = true;
+    }
+
+    /// Captures pour la documentation et les vérifications visuelles (docs/snapshot.py) :
+    /// NOTEFAST_CMDS="Split,Palette" exécute des commandes au démarrage, puis
+    /// NOTEFAST_SNAPSHOT=fichier écrit l'image (« largeur hauteur\n » + RGBA) et ferme.
+    fn snapshot(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+        static STATE: AtomicU8 = AtomicU8::new(0);
+        static DONE: AtomicBool = AtomicBool::new(false);
+        let Some(path) = std::env::var_os("NOTEFAST_SNAPSHOT") else { return };
+        ctx.request_repaint();
+        let t = ctx.input(|i| i.time);
+        match STATE.load(Relaxed) {
+            0 if t > 0.5 => {
+                let wanted = std::env::var("NOTEFAST_CMDS").unwrap_or_default();
+                for name in wanted.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    if let Some(c) = Cmd::all().into_iter().chain([Cmd::Palette, Cmd::GoAnything]).find(|c| format!("{c:?}") == name) {
+                        self.run(ctx, c);
+                    }
+                }
+                STATE.store(1, Relaxed);
+            }
+            1 if t > 2.5 => {
+                ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let mut out = format!("{} {}\n", img.width(), img.height()).into_bytes();
+                    for px in img.pixels() {
+                        out.extend_from_slice(&px.to_array());
+                    }
+                    let _ = std::fs::write(&path, out);
+                    DONE.store(true, Relaxed);
+                })));
+                STATE.store(2, Relaxed);
+            }
+            2 if DONE.load(Relaxed) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            _ => {}
+        }
     }
 
     /// Vide le panneau des résultats (et arrête une recherche en cours).
@@ -1894,6 +1944,8 @@ impl App {
             self.title = title;
         }
 
+        self.snapshot(&ctx);
+
         // Surveillance des fichiers : au retour dans la fenêtre, puis toutes les 2 s.
         let (now, focused) = ctx.input(|i| (i.time, i.focused));
         if self.status != self.status_seen.0 {
@@ -2038,6 +2090,10 @@ mod tests {
         assert_eq!(app.doc().buf.text(), "a;\nb;\nc");
         app.run(&ctx, Cmd::MacroPlayToEnd);
         assert_eq!(app.doc().buf.text(), "a;\nb;\nc;");
+        app.doc_mut().buf.undo(); // toute la lecture d'un coup
+        assert_eq!(app.doc().buf.text(), "a;\nb;\nc");
+        app.doc_mut().buf.redo();
+        assert_eq!(app.doc().buf.text(), "a;\nb;\nc;");
 
         // Une commande d'édition enregistrée (Ctrl+D) est rejouée.
         frame(&mut app, key(Key::R, CTRL_SHIFT));
@@ -2045,6 +2101,37 @@ mod tests {
         frame(&mut app, key(Key::R, CTRL_SHIFT));
         frame(&mut app, key(Key::R, CTRL));
         assert_eq!(app.doc().buf.text(), "a;\nb;\nc;\nc;\nc;");
+    }
+
+    /// Copier puis coller dans une macro : la lecture colle ce qu'elle vient de copier.
+    #[test]
+    fn macro_paste_uses_text_copied_during_playback() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let key = |k: Key, m: Modifiers| vec![
+            egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m },
+            egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m },
+        ];
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        app.doc_mut().buf.insert("aa\nbb\ncc");
+        app.doc_mut().buf.sel = Sel::caret(0);
+        frame(&mut app, vec![]);
+        frame(&mut app, key(Key::R, CTRL_SHIFT));
+        frame(&mut app, key(Key::End, Modifiers::SHIFT));
+        frame(&mut app, vec![egui::Event::Copy]);
+        frame(&mut app, key(Key::End, Modifiers::NONE));
+        frame(&mut app, vec![egui::Event::Paste("aa".into())]); // ce que Windows colle à l'enregistrement
+        frame(&mut app, key(Key::ArrowDown, Modifiers::NONE));
+        frame(&mut app, key(Key::Home, Modifiers::NONE));
+        frame(&mut app, key(Key::R, CTRL_SHIFT));
+        assert_eq!(app.doc().buf.text(), "aaaa\nbb\ncc");
+        frame(&mut app, key(Key::R, CTRL));
+        assert_eq!(app.doc().buf.text(), "aaaa\nbbbb\ncc");
     }
 
     /// Vue scindée dans l'application complète, sans fenêtre : clic dans le panneau de droite,

@@ -362,6 +362,26 @@ impl Buffer {
         self.replace(a, to, "", Sel::caret(a));
     }
 
+    /// Position dans l'historique, pour `merge_undo_since`.
+    pub fn undo_mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Regroupe tout ce qui a été fait depuis `mark` en un seul pas d'annulation (macro rejouée).
+    pub fn merge_undo_since(&mut self, mark: usize) {
+        if self.undo.len() <= mark + 1 {
+            return;
+        }
+        let rest: Vec<Tx> = self.undo.drain(mark + 1..).collect();
+        let first = &mut self.undo[mark];
+        for t in rest {
+            first.edits.extend(t.edits);
+            first.after = t.after;
+        }
+        first.typing = false;
+        first.multi = false;
+    }
+
     pub fn undo(&mut self) {
         let Some(t) = self.undo.pop() else { return };
         self.extra.clear();
