@@ -40,7 +40,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
 }
@@ -53,7 +53,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings,
             MacroRecord, MacroPlay, MacroPlayToEnd,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -104,6 +104,7 @@ impl Cmd {
             Symbols => t("Liste des fonctions"),
             Complete => t("Compléter le mot"),
             Compare => t("Comparer avec l'onglet précédent"),
+            KeyBindings => t("Raccourcis clavier…"),
             NextDiff => t("Différence suivante"),
             PrevDiff => t("Différence précédente"),
             ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
@@ -136,6 +137,65 @@ const CTRL_ALT: Modifiers = Modifiers { alt: true, ..Modifiers::COMMAND };
 
 /// Raccourcis façon Notepad++. Les plus spécifiques d'abord (egui ignore Shift/Alt en trop).
 /// Annuler, couper/copier/coller, Tab, flèches… sont gérés par l'éditeur lui-même.
+/// Raccourcis en vigueur : ceux de `SHORTCUTS`, remplacés par ceux que l'utilisateur a choisis.
+static KEYMAP: std::sync::RwLock<Vec<(Modifiers, Key, Cmd)>> = std::sync::RwLock::new(Vec::new());
+
+fn keymap() -> std::sync::RwLockReadGuard<'static, Vec<(Modifiers, Key, Cmd)>> {
+    KEYMAP.read().unwrap()
+}
+
+/// Commandes qu'on peut associer à un raccourci, par nom (`format!("{cmd:?}")`).
+fn cmd_by_name(name: &str) -> Option<Cmd> {
+    Cmd::all().into_iter().chain([Cmd::Palette, Cmd::GoAnything]).find(|c| format!("{c:?}") == name)
+}
+
+/// « Ctrl+Alt+Shift+F7 » : forme enregistrée dans la config, indépendante de la langue.
+fn key_string(m: Modifiers, k: Key) -> String {
+    let mut s = String::new();
+    for (on, n) in [(m.command || m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
+        if on {
+            s += n;
+        }
+    }
+    s + k.name()
+}
+
+fn parse_shortcut(s: &str) -> Option<(Modifiers, Key)> {
+    let mut parts: Vec<&str> = s.split('+').map(str::trim).collect();
+    // « Ctrl++ » : la touche est le « + ».
+    if s.ends_with("++") {
+        parts.truncate(parts.len() - 2);
+        parts.push("+");
+    }
+    let key = Key::from_name(parts.pop()?)?;
+    let mut m = Modifiers::NONE;
+    for p in parts {
+        match p.to_lowercase().as_str() {
+            "ctrl" | "cmd" => m.command = true,
+            "alt" => m.alt = true,
+            "shift" | "maj" => m.shift = true,
+            _ => return None,
+        }
+    }
+    Some((m, key))
+}
+
+/// Recalcule `KEYMAP`. Un raccourci personnalisé l'emporte sur le raccourci par défaut de sa
+/// commande et sur tout autre usage de la même combinaison ; "" retire le raccourci.
+fn set_keymap(custom: &std::collections::BTreeMap<String, String>) {
+    *KEYMAP.write().unwrap() = build_keymap(custom);
+}
+
+fn build_keymap(custom: &std::collections::BTreeMap<String, String>) -> Vec<(Modifiers, Key, Cmd)> {
+    let custom: Vec<(Cmd, Option<(Modifiers, Key)>)> = custom.iter().filter_map(|(n, sc)| Some((cmd_by_name(n)?, parse_shortcut(sc)))).collect();
+    let mut v: Vec<(Modifiers, Key, Cmd)> =
+        SHORTCUTS.iter().copied().filter(|&(m, k, c)| !custom.iter().any(|&(cc, sc)| cc == c || sc == Some((m, k)))).collect();
+    v.extend(custom.iter().filter_map(|&(c, sc)| sc.map(|(m, k)| (m, k, c))));
+    // egui ignore Maj/Alt en trop : les combinaisons les plus précises d'abord.
+    v.sort_by_key(|(m, _, _)| std::cmp::Reverse(m.shift as u8 + m.alt as u8));
+    v
+}
+
 const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_ALT, Key::S, Cmd::SaveAs),
     (CTRL_SHIFT, Key::S, Cmd::SaveAll),
@@ -202,6 +262,14 @@ struct Compare {
     hunks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
 }
 
+#[derive(Default)]
+struct KeysUi {
+    open: bool,
+    filter: String,
+    /// Commande qui attend sa nouvelle combinaison de touches.
+    capture: Option<Cmd>,
+}
+
 /// Liste de complétion ouverte sous le curseur.
 struct Complete {
     uid: u64,
@@ -240,11 +308,13 @@ struct Config {
     symbols: bool,
     /// Vue scindée : part de la largeur donnée au panneau de gauche.
     split: f32,
+    /// Raccourcis personnalisés : nom de commande -> « Ctrl+Shift+K » ("" : aucun).
+    keys: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5 }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default() }
     }
 }
 
@@ -395,6 +465,7 @@ struct App {
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
     complete: Option<Complete>,
+    keys_ui: KeysUi,
     compare: Option<Compare>,
     syms: Syms,
     /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
@@ -444,6 +515,7 @@ impl App {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         i18n::set(&cfg.ui_lang);
+        set_keymap(&cfg.keys);
         // two-face : jeu de syntaxes de `bat` (TOML, TypeScript, PowerShell, INI, Dockerfile…).
         let syntaxes = two_face::syntax::extra_newlines();
         let mut langs: Vec<String> = syntaxes.syntaxes().iter().map(|s| s.name.clone()).collect();
@@ -474,6 +546,7 @@ impl App {
             recording: None,
             macro_steps: vec![],
             complete: None,
+            keys_ui: KeysUi::default(),
             compare: None,
             syms: Syms::default(),
             backed: HashMap::new(),
@@ -1100,6 +1173,89 @@ impl App {
         }
     }
 
+    /// Fenêtre des raccourcis : la prochaine touche (avec ses modificateurs) devient le
+    /// raccourci de la commande choisie. Échap annule.
+    fn capture_key(&mut self, ctx: &egui::Context) {
+        let Some(cmd) = self.keys_ui.capture else { return };
+        let Some((m, k)) = ctx.input_mut(|i| {
+            let hit = i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*modifiers, *key)),
+                _ => None,
+            });
+            if hit.is_some() {
+                i.events.clear();
+            }
+            hit
+        }) else {
+            return;
+        };
+        self.keys_ui.capture = None;
+        if k == Key::Escape && m.is_none() {
+            return;
+        }
+        let m = Modifiers { command: m.command || m.ctrl, ctrl: false, mac_cmd: false, ..m };
+        self.cfg.keys.insert(format!("{cmd:?}"), key_string(m, k));
+        set_keymap(&self.cfg.keys);
+    }
+
+    fn keys_window(&mut self, ctx: &egui::Context) {
+        if !self.keys_ui.open {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        let pal = self.pal();
+        egui::Window::new(t("Raccourcis clavier")).open(&mut open).collapsible(false).default_size([520.0, 560.0]).pivot(egui::Align2::CENTER_TOP).default_pos(pos2(ctx.content_rect().center().x, 64.0)).show(ctx, |ui| {
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
+            let k = &mut self.keys_ui;
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut k.filter).hint_text(t("Filtrer")).desired_width(240.0));
+                if ui.add_enabled(!self.cfg.keys.is_empty(), Button::new(t("Tout réinitialiser"))).clicked() {
+                    self.cfg.keys.clear();
+                    changed = true;
+                }
+            });
+            ui.label(RichText::new(t("Cliquez sur un raccourci puis tapez la nouvelle combinaison (Échap : annuler).")).weak().small());
+            ui.separator();
+            let f = k.filter.to_lowercase();
+            let map = keymap().clone();
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                egui::Grid::new("keys").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for c in Cmd::all().into_iter().chain([Cmd::Palette, Cmd::GoAnything]) {
+                        let sc = map.iter().find(|s| s.2 == c).map(|&(m, k, _)| format_shortcut(m, k)).unwrap_or_default();
+                        if !f.is_empty() && !c.label().to_lowercase().contains(&f) && !sc.to_lowercase().contains(&f) {
+                            continue;
+                        }
+                        let name = format!("{c:?}");
+                        let custom = self.cfg.keys.contains_key(&name);
+                        ui.label(if custom { RichText::new(c.label()).color(pal.accent) } else { RichText::new(c.label()) });
+                        let text = if k.capture == Some(c) { t("Tapez une combinaison…").to_string() } else if sc.is_empty() { "—".into() } else { sc };
+                        if ui.add(Button::new(RichText::new(text).monospace()).min_size(vec2(150.0, 0.0))).clicked() {
+                            k.capture = Some(c);
+                        }
+                        ui.horizontal(|ui| {
+                            if custom && ui.small_button("↺").on_hover_text(t("Raccourci par défaut")).clicked() {
+                                self.cfg.keys.remove(&name);
+                                changed = true;
+                            }
+                            if !sc_is_empty(&map, c) && ui.small_button("✕").on_hover_text(t("Retirer le raccourci")).clicked() {
+                                self.cfg.keys.insert(name, String::new());
+                                changed = true;
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        if changed {
+            set_keymap(&self.cfg.keys);
+        }
+        if !open {
+            self.keys_ui = KeysUi::default();
+        }
+    }
+
     /// Mot à gauche du curseur : (début, texte).
     fn word_before_caret(&self) -> (usize, String) {
         let b = &self.doc().buf;
@@ -1432,6 +1588,7 @@ impl App {
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
             Cmd::Complete => self.start_completion(),
             Cmd::Compare => self.toggle_compare(),
+            Cmd::KeyBindings => self.keys_ui.open = true,
             Cmd::NextDiff | Cmd::PrevDiff => self.goto_diff(cmd == Cmd::NextDiff),
             Cmd::Symbols => {
                 self.cfg.symbols ^= true;
@@ -1567,7 +1724,7 @@ impl App {
     }
 
     fn shortcut_text(ctx: &egui::Context, cmd: Cmd) -> String {
-        SHORTCUTS.iter().find(|s| s.2 == cmd).map(|&(m, k, _)| ctx.format_shortcut(&KeyboardShortcut::new(m, k))).unwrap_or_default()
+        keymap().iter().find(|s| s.2 == cmd).map(|&(m, k, _)| ctx.format_shortcut(&KeyboardShortcut::new(m, k))).unwrap_or_default()
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
@@ -1670,12 +1827,12 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             });
             ui.menu_button(t("Affichage"), |ui| {
                 let mut split = self.other.is_some();
-                if ui.checkbox(&mut split, t("Vue scindée")).on_hover_text(format_shortcut(CTRL, Key::Backslash)).changed() {
+                if ui.checkbox(&mut split, t("Vue scindée")).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::Split)).changed() {
                     cmds.push(Cmd::Split);
                 }
                 ui.checkbox(&mut self.cfg.wrap, t("Retour automatique à la ligne"));
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
-                ui.checkbox(&mut self.cfg.symbols, Cmd::Symbols.label()).on_hover_text(format_shortcut(CTRL_SHIFT, Key::O));
+                ui.checkbox(&mut self.cfg.symbols, Cmd::Symbols.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::Symbols));
                 item(ui, Cmd::Compare, cmds);
                 ui.menu_button(t("Pliage"), |ui| {
                     for c in [Cmd::Fold, Cmd::Unfold, Cmd::FoldAll, Cmd::UnfoldAll] {
@@ -1699,6 +1856,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             });
             ui.menu_button(t("Paramètres"), |ui| {
                 ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
+                item(ui, Cmd::KeyBindings, cmds);
                 ui.menu_button(t("Langue de l'interface"), |ui| {
                     for (code, name) in [("", t("Automatique")), ("fr", "Français"), ("en", "English")] {
                         if ui.radio(self.cfg.ui_lang == code, name).clicked() {
@@ -2049,7 +2207,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             }
             return v;
         }
-        let ctx_sc = |c: Cmd| SHORTCUTS.iter().find(|s| s.2 == c).map(|&(m, k, _)| format_shortcut(m, k)).unwrap_or_default();
+        let ctx_sc = |c: Cmd| keymap().iter().find(|s| s.2 == c).map(|&(m, k, _)| format_shortcut(m, k)).unwrap_or_default();
         let mut v: Vec<_> = Cmd::all().into_iter().map(|c| (c.label().to_string(), ctx_sc(c), PalItem::Cmd(c))).collect();
         v.extend(theme::THEMES.iter().map(|(n, _)| (tf!("Thème : {n}", "Theme: {n}"), String::new(), PalItem::Theme(n))));
         v.extend(self.langs.iter().map(|l| (tf!("Langage : {l}", "Language: {l}"), String::new(), PalItem::Lang(l.clone()))));
@@ -2287,9 +2445,10 @@ impl App {
 
         // Raccourcis consommés AVANT que l'éditeur ne voie les touches, et exécutés tout de suite
         // pour que le focus (ex. champ Rechercher) change avant que l'éditeur ne lise la frappe.
+        self.capture_key(&ctx);
         self.completion_keys(&ctx);
         let keys: Vec<Cmd> =
-            ctx.input_mut(|i| SHORTCUTS.iter().filter(|&&(m, k, _)| i.consume_key(m, k)).map(|s| s.2).collect());
+            ctx.input_mut(|i| keymap().iter().filter(|&&(m, k, _)| i.consume_key(m, k)).map(|s| s.2).collect());
         let mut cmds = vec![];
         let zoom = ctx.input(|i| i.zoom_delta());
         if zoom > 1.0 {
@@ -2344,6 +2503,7 @@ impl App {
         CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
         self.windows(&ctx);
         self.completion_ui(&ctx);
+        self.keys_window(&ctx);
 
         for c in cmds {
             self.run(&ctx, c);
@@ -2429,6 +2589,10 @@ fn item(ui: &mut egui::Ui, cmd: Cmd, cmds: &mut Vec<Cmd>) {
     }
 }
 
+fn sc_is_empty(map: &[(Modifiers, Key, Cmd)], c: Cmd) -> bool {
+    !map.iter().any(|s| s.2 == c)
+}
+
 fn format_shortcut(m: Modifiers, k: Key) -> String {
     let mut s = String::new();
     if m.command || m.ctrl {
@@ -2473,12 +2637,31 @@ mod tests {
     /// egui ignore Maj/Alt en trop : un raccourci doit précéder ses variantes moins spécifiques.
     #[test]
     fn shortcuts_most_specific_first() {
-        for (i, &(m1, k1, c1)) in SHORTCUTS.iter().enumerate() {
-            for &(m2, k2, c2) in &SHORTCUTS[i + 1..] {
+        let map: Vec<_> = SHORTCUTS.to_vec();
+        for (i, &(m1, k1, c1)) in map.iter().enumerate() {
+            for &(m2, k2, c2) in &map[i + 1..] {
                 let more_specific = k1 == k2 && m1 != m2 && m2.command == m1.command && (!m1.shift || m2.shift) && (!m1.alt || m2.alt);
                 assert!(!more_specific, "{c2:?} ({m2:?}) doit précéder {c1:?} ({m1:?})");
             }
         }
+    }
+
+    #[test]
+    fn custom_shortcuts() {
+        assert_eq!(parse_shortcut("Ctrl+Shift+F7"), Some((CTRL_SHIFT, Key::F7)));
+        assert_eq!(parse_shortcut("Ctrl++"), Some((CTRL, Key::Plus)));
+        assert_eq!(parse_shortcut(&key_string(CTRL_ALT, Key::Backslash)), Some((CTRL_ALT, Key::Backslash)));
+        assert_eq!(parse_shortcut("Hyper+X"), None);
+        // Ctrl+D passe de Dupliquer à Comparer ; Dupliquer n'a plus de raccourci ; Ctrl+F2 retiré.
+        let custom = [("Compare", "Ctrl+D"), ("ToggleMark", "")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let map = build_keymap(&custom);
+        let of = |c: Cmd| map.iter().filter(|s| s.2 == c).map(|s| (s.0, s.1)).collect::<Vec<_>>();
+        assert_eq!(of(Cmd::Compare), [(CTRL, Key::D)]);
+        assert!(of(Cmd::Duplicate).is_empty() && of(Cmd::ToggleMark).is_empty());
+        assert_eq!(of(Cmd::SelectNext), [(CTRL_SHIFT, Key::D)]);
+        // Ctrl+Maj+D reste avant Ctrl+D (sinon Ctrl+D l'avalerait).
+        let pos = |m, k| map.iter().position(|s| (s.0, s.1) == (m, k)).unwrap();
+        assert!(pos(CTRL_SHIFT, Key::D) < pos(CTRL, Key::D));
     }
 
     /// Macro enregistrée au clavier puis rejouée jusqu'à la fin du fichier : ajoute « ; » à
