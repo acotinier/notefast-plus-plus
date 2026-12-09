@@ -38,6 +38,55 @@ fn shift_marks(marks: &mut Vec<usize>, ch: &crate::buffer::Change) {
     marks.dedup();
 }
 
+/// Plis après une modification : décalés si elle est avant, supprimés si elle touche le bloc
+/// (sauf une frappe sur la ligne d'en-tête).
+fn shift_folds(folds: &mut Vec<(usize, usize)>, ch: &crate::buffer::Change) {
+    folds.retain_mut(|(s, e)| {
+        if *s > ch.line + ch.removed {
+            *s = *s + ch.inserted - ch.removed;
+            *e = *e + ch.inserted - ch.removed;
+            true
+        } else {
+            ch.line > *e || (ch.line == *s && ch.removed == 0 && ch.inserted == 0)
+        }
+    });
+}
+
+/// Indentation affichée de la ligne, ou None si elle est vide (espaces seulement).
+fn indent_of(rope: &ropey::Rope, l: usize) -> Option<usize> {
+    let mut w = 0;
+    for ch in rope.line(l).chars() {
+        match ch {
+            ' ' => w += 1,
+            '\t' => w = (w / TAB + 1) * TAB,
+            '\n' | '\r' => return None,
+            _ => return Some(w),
+        }
+    }
+    None
+}
+
+/// Dernière ligne du bloc qui commence à `l` : les lignes suivantes plus indentées (les lignes
+/// vides au milieu comptent, celles de la fin non). None si la ligne n'ouvre pas de bloc.
+fn fold_end(rope: &ropey::Rope, l: usize) -> Option<usize> {
+    let base = indent_of(rope, l)?;
+    let mut end = None;
+    for j in l + 1..rope.len_lines() {
+        match indent_of(rope, j) {
+            None => {}
+            Some(i) if i > base => end = Some(j),
+            Some(_) => break,
+        }
+    }
+    end
+}
+
+/// Version rapide pour la gouttière : la prochaine ligne non vide est-elle plus indentée ?
+fn foldable(rope: &ropey::Rope, l: usize) -> bool {
+    let Some(base) = indent_of(rope, l) else { return false };
+    (l + 1..rope.len_lines().min(l + 200)).find_map(|j| indent_of(rope, j)).is_some_and(|i| i > base)
+}
+
 /// Largeurs affichées de toutes les lignes, en un seul passage sur les octets (bien plus rapide
 /// que de découper la rope ligne par ligne).
 fn measure_all(rope: &ropey::Rope) -> Vec<u32> {
@@ -141,6 +190,10 @@ pub struct View {
     col: Option<((usize, usize), (usize, usize))>,
     /// Signets (numéros de ligne, triés). Suivent les lignes quand le texte change.
     pub marks: Vec<usize>,
+    /// Blocs pliés : (ligne d'en-tête, dernière ligne masquée), triés et disjoints.
+    folds: Vec<(usize, usize)>,
+    /// `wrap_prefix` à jour (retour à la ligne ou pliage actifs).
+    prefix_ok: bool,
 }
 
 pub struct Settings<'a> {
@@ -173,6 +226,8 @@ impl View {
             pairs: true,
             col: None,
             marks: vec![],
+            folds: vec![],
+            prefix_ok: false,
         }
     }
 
@@ -187,6 +242,9 @@ impl View {
                 shift_marks(&mut self.marks, ch);
             }
         }
+        for ch in &buf.changes {
+            shift_folds(&mut self.folds, ch);
+        }
         // Beaucoup de modifications d'un coup (multi-curseur, remplacer tout) : un seul recalcul
         // global plutôt qu'un décalage par modification (qui serait quadratique).
         if buf.changes.len() > 64 {
@@ -197,7 +255,7 @@ impl View {
             }
             self.dlen.clear();
             self.max_dlen = 0;
-            self.wrap_cols = 0;
+            self.prefix_ok = false;
         }
         for ch in buf.changes.drain(..) {
             let old_end = (ch.line + ch.removed + 1).min(self.dlen.len());
@@ -210,7 +268,7 @@ impl View {
             if let Some(h) = &mut self.hl {
                 h.on_change(ch);
             }
-            self.wrap_cols = 0;
+            self.prefix_ok = false;
         }
         let n = buf.rope.len_lines();
         self.dlen.resize(n, UNKNOWN);
@@ -223,43 +281,154 @@ impl View {
         if recompute_max {
             self.max_dlen = self.dlen.iter().copied().max().unwrap_or(0) as usize;
         }
+        self.ensure_rows(self.wrap_cols);
+    }
+
+/// Table des rangées nécessaire : retour à la ligne (plusieurs rangées par ligne) ou pliage
+    /// (0 rangée pour une ligne masquée). Sinon, ligne = rangée.
+    fn mapped(&self) -> bool {
+        self.wrap_cols > 0 || !self.folds.is_empty()
     }
 
     fn total_rows(&self) -> usize {
-        if self.wrap_cols == 0 { self.dlen.len() } else { self.wrap_prefix.last().copied().unwrap_or(0) }
+        if self.mapped() { self.wrap_prefix.last().copied().unwrap_or(0) } else { self.dlen.len() }
     }
 
+    /// Nombre de rangées de la ligne `l` (0 si elle est masquée par un pli).
     fn line_rows(&self, l: usize) -> usize {
-        if self.wrap_cols == 0 { 1 } else { (self.dlen[l] as usize).div_ceil(self.wrap_cols).max(1) }
+        if self.mapped() { self.wrap_prefix[l + 1] - self.wrap_prefix[l] } else { 1 }
     }
 
     /// Première rangée de la ligne `l`.
     fn row_of_line(&self, l: usize) -> usize {
-        if self.wrap_cols == 0 { l } else { self.wrap_prefix[l] }
+        if self.mapped() { self.wrap_prefix[l] } else { l }
     }
 
-    /// (ligne, index de sous-rangée) de la rangée `r`.
+    /// (ligne, index de sous-rangée) de la rangée `r`. Jamais une ligne masquée : elles n'ont
+    /// aucune rangée, donc la même valeur de préfixe que la ligne visible qui suit.
     fn line_of_row(&self, r: usize) -> (usize, usize) {
-        if self.wrap_cols == 0 {
+        if !self.mapped() {
             return (r.min(self.dlen.len() - 1), 0);
         }
         let l = self.wrap_prefix.partition_point(|&p| p <= r).saturating_sub(1).min(self.dlen.len() - 1);
         (l, r - self.wrap_prefix[l])
     }
 
-    fn rebuild_wrap(&mut self, cols: usize) {
-        if self.wrap_cols == cols && self.wrap_prefix.len() == self.dlen.len() + 1 {
+    /// Met la table des rangées à jour pour une largeur de retour à la ligne (0 = sans).
+    fn ensure_rows(&mut self, cols: usize) {
+        if self.wrap_cols != cols {
+            self.wrap_cols = cols;
+            self.prefix_ok = false;
+        }
+        if !self.mapped() || (self.prefix_ok && self.wrap_prefix.len() == self.dlen.len() + 1) {
             return;
         }
-        self.wrap_cols = cols;
         self.wrap_prefix.clear();
         self.wrap_prefix.reserve(self.dlen.len() + 1);
-        let mut acc = 0;
-        for &w in &self.dlen {
+        let (mut acc, mut f) = (0, 0);
+        for (l, &w) in self.dlen.iter().enumerate() {
             self.wrap_prefix.push(acc);
-            acc += (w as usize).div_ceil(cols).max(1);
+            while f < self.folds.len() && self.folds[f].1 < l {
+                f += 1;
+            }
+            let hidden = f < self.folds.len() && self.folds[f].0 < l;
+            if !hidden {
+                acc += if cols == 0 { 1 } else { (w as usize).div_ceil(cols).max(1) };
+            }
         }
         self.wrap_prefix.push(acc);
+        self.prefix_ok = true;
+    }
+
+    fn set_folds(&mut self, folds: Vec<(usize, usize)>) {
+        self.folds = folds;
+        self.prefix_ok = false;
+        self.ensure_rows(self.wrap_cols);
+    }
+
+    fn fold_containing(&self, l: usize) -> Option<usize> {
+        let i = self.folds.partition_point(|f| f.0 < l).checked_sub(1)?;
+        (l <= self.folds[i].1).then_some(i)
+    }
+
+    pub fn is_folded(&self, header: usize) -> bool {
+        self.folds.binary_search_by_key(&header, |f| f.0).is_ok()
+    }
+
+    /// Plie le bloc (`h`, `e`) ; les plis qu'il contient sont absorbés.
+    fn add_fold(&mut self, buf: &mut Buffer, h: usize, e: usize) {
+        let mut v: Vec<_> = self.folds.iter().copied().filter(|&(s, _)| s < h || s > e).collect();
+        let i = v.partition_point(|f| f.0 < h);
+        v.insert(i, (h, e));
+        self.set_folds(v);
+        // Le curseur ne doit pas rester dans une ligne masquée.
+        if buf.line_of(buf.sel.head) > h && buf.line_of(buf.sel.head) <= e {
+            buf.extra.clear();
+            buf.sel = Sel::caret(buf.line_end(h));
+        }
+    }
+
+    /// Plie le bloc qui contient la ligne `l` (ou qui commence à `l`).
+    pub fn fold_at(&mut self, buf: &mut Buffer, l: usize) {
+        let mut h = l;
+        loop {
+            if let Some(e) = fold_end(&buf.rope, h).filter(|&e| e >= l)
+                && !self.is_folded(h)
+            {
+                return self.add_fold(buf, h, e);
+            }
+            // Remonte jusqu'à une ligne moins indentée que la ligne courante.
+            let base = indent_of(&buf.rope, l).unwrap_or(usize::MAX);
+            match (0..h).rev().find(|&j| indent_of(&buf.rope, j).is_some_and(|i| i < base)) {
+                Some(j) if j < h => h = j,
+                _ => return,
+            }
+            if self.is_folded(h) {
+                return;
+            }
+        }
+    }
+
+    /// Déplie le bloc qui contient la ligne `l` (ou dont elle est l'en-tête).
+    pub fn unfold_at(&mut self, l: usize) {
+        let i = self.folds.binary_search_by_key(&l, |f| f.0).ok().or_else(|| self.fold_containing(l));
+        if let Some(i) = i {
+            let mut v = self.folds.clone();
+            v.remove(i);
+            self.set_folds(v);
+        }
+    }
+
+    pub fn toggle_fold(&mut self, buf: &mut Buffer, l: usize) {
+        if self.is_folded(l) {
+            self.unfold_at(l);
+        } else if let Some(e) = fold_end(&buf.rope, l) {
+            self.add_fold(buf, l, e);
+        }
+    }
+
+    /// Plie tous les blocs de premier niveau.
+    pub fn fold_all(&mut self, buf: &mut Buffer) {
+        let n = buf.rope.len_lines();
+        let (mut v, mut l) = (vec![], 0);
+        while l < n {
+            match fold_end(&buf.rope, l) {
+                Some(e) => {
+                    v.push((l, e));
+                    l = e + 1;
+                }
+                None => l += 1,
+            }
+        }
+        self.set_folds(v);
+        if let Some(i) = self.fold_containing(buf.line_of(buf.sel.head)).filter(|&i| self.folds[i].0 != buf.line_of(buf.sel.head)) {
+            buf.extra.clear();
+            buf.sel = Sel::caret(buf.line_end(self.folds[i].0));
+        }
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.set_folds(vec![]);
     }
 
     /// Rangée et colonne (relative au début de la rangée) d'une position.
@@ -268,9 +437,9 @@ impl View {
         let text = buf.line_text(l);
         let d = dcol_of(&text, p - buf.line_start(l));
         if self.wrap_cols == 0 {
-            return (l, d, 0);
+            return (self.row_of_line(l), d, 0);
         }
-        let sub = (d / self.wrap_cols).min(self.line_rows(l) - 1);
+        let sub = (d / self.wrap_cols).min(self.line_rows(l).saturating_sub(1));
         (self.row_of_line(l) + sub, d - sub * self.wrap_cols, sub * self.wrap_cols)
     }
 
@@ -300,7 +469,9 @@ impl View {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let digits = self.dlen.len().to_string().len().max(3);
-        let gutter_w = if set.line_numbers { digits as f32 * cw + cw * 2.0 } else { cw };
+        // Colonne de pliage à droite de la gouttière.
+        let fold_w = (cw * 1.6).round();
+        let gutter_w = if set.line_numbers { digits as f32 * cw + cw } else { cw } + fold_w;
         let bar = 12.0;
         let mut text_rect = Rect::from_min_max(pos2(full.left() + gutter_w, full.top()), pos2(full.right() - bar, full.bottom()));
         let show_hbar = !set.wrap && (self.max_dlen as f32 + 4.0) * cw > text_rect.width();
@@ -308,10 +479,8 @@ impl View {
             text_rect.max.y -= bar;
         }
         let cols = ((text_rect.width() - cw) / cw).floor().max(10.0) as usize;
-        if set.wrap {
-            self.rebuild_wrap(cols);
-        } else {
-            self.wrap_cols = 0;
+        self.ensure_rows(if set.wrap { cols } else { 0 });
+        if !set.wrap {
             self.scroll_x = self.scroll_x.clamp(0.0, ((self.max_dlen as f32 + 4.0) * cw - text_rect.width()).max(0.0));
         }
         let visible = (text_rect.height() / row_h).floor().max(1.0) as usize;
@@ -340,6 +509,13 @@ impl View {
             self.keys(ui, buf, visible);
         }
         self.sync(buf);
+        // Le curseur est entré dans un bloc plié (flèches, recherche, aller à) : on le déplie.
+        let cl = buf.line_of(buf.sel.head);
+        if let Some(i) = self.fold_containing(cl).filter(|&i| self.folds[i].0 != cl) {
+            let mut v = self.folds.clone();
+            v.remove(i);
+            self.set_folds(v);
+        }
         let total = self.total_rows();
         let max_scroll = max_scroll.max(total.saturating_sub(visible) as f64);
 
@@ -400,7 +576,10 @@ impl View {
                 let (shift, alt, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.modifiers.command));
                 self.want_col = None;
                 self.col = None;
-                if alt && !in_gutter {
+                if in_gutter && p.x >= gutter_rect.right() - fold_w {
+                    let l = buf.line_of(pos);
+                    self.toggle_fold(buf, l);
+                } else if alt && !in_gutter {
                     let c = self.hit_col(buf, p, &rows, &geo);
                     self.drag = Some(Drag::Column(c.0, c.1));
                     column_select(buf, c, c);
@@ -575,7 +754,7 @@ impl View {
         }
 
         // Gouttière (fixe, ne défile pas horizontalement).
-        if set.line_numbers || !self.marks.is_empty() {
+        if true {
             painter.rect_filled(gutter_rect, 0.0, bg.gamma_multiply(0.92));
         }
         if !self.marks.is_empty() {
@@ -594,9 +773,38 @@ impl View {
             for rw in &rows {
                 if rw.line != last && rw.d0 == 0 {
                     let color = if rw.line == caret_line { fg } else { gutter_fg };
-                    painter.text(pos2(gutter_rect.right() - cw, rw.y), egui::Align2::RIGHT_TOP, (rw.line + 1).to_string(), font.clone(), color);
+                    painter.text(pos2(gutter_rect.right() - fold_w, rw.y), egui::Align2::RIGHT_TOP, (rw.line + 1).to_string(), font.clone(), color);
                 }
                 last = rw.line;
+            }
+        }
+
+        // Pliage : triangles dans la gouttière (▸ plié, toujours visible ; ▾ pliable, au survol de
+        // la gouttière) et « ⋯ » après la ligne d'en-tête d'un bloc plié.
+        let hover_gutter = ui.rect_contains_pointer(gutter_rect);
+        let accent = ui.visuals().hyperlink_color;
+        let text_painter = painter.with_clip_rect(text_rect);
+        for (i, rw) in rows.iter().enumerate() {
+            if rw.d0 != 0 {
+                continue;
+            }
+            let folded = self.is_folded(rw.line);
+            if !folded && !(hover_gutter && foldable(&buf.rope, rw.line)) {
+                continue;
+            }
+            let c = pos2(gutter_rect.right() - fold_w / 2.0, rw.y + row_h / 2.0);
+            let k = (row_h * 0.2).min(fold_w * 0.3);
+            let pts = if folded {
+                vec![pos2(c.x - k * 0.6, c.y - k), pos2(c.x + k * 0.8, c.y), pos2(c.x - k * 0.6, c.y + k)]
+            } else {
+                vec![pos2(c.x - k, c.y - k * 0.6), pos2(c.x + k, c.y - k * 0.6), pos2(c.x, c.y + k * 0.8)]
+            };
+            painter.add(egui::Shape::convex_polygon(pts, if folded { accent } else { gutter_fg }, Stroke::NONE));
+            if folded && rows.get(i + 1).is_none_or(|n| n.line != rw.line) {
+                let x = rw.x + rw.cols as f32 * cw + cw * 0.6;
+                let r = Rect::from_min_size(pos2(x, rw.y + row_h * 0.15), vec2(cw * 2.4, row_h * 0.7));
+                text_painter.rect_filled(r, 3.0, accent.gamma_multiply(0.25));
+                text_painter.text(r.center(), egui::Align2::CENTER_CENTER, "⋯", font.clone(), fg);
             }
         }
 
@@ -1051,6 +1259,61 @@ mod measure {
     use super::*;
 
     #[test]
+    fn folding() {
+        let src = "//
+fn a() {
+    x;
+
+    if y {
+        z;
+    }
+}
+fn b() {}
+";
+        let mut buf = Buffer::new(src);
+        let mut v = View::new(&buf);
+        v.ensure_rows(0);
+        assert_eq!(fold_end(&buf.rope, 1), Some(6));
+        assert_eq!(fold_end(&buf.rope, 4), Some(5));
+        assert_eq!(fold_end(&buf.rope, 8), None);
+        assert!(foldable(&buf.rope, 1) && !foldable(&buf.rope, 2));
+
+        // Curseur sur « z; » : on plie le « if », puis la fonction entière.
+        buf.sel = Sel::caret(buf.line_start(5) + 3);
+        v.fold_at(&mut buf, 5);
+        assert_eq!(v.folds, vec![(4, 5)]);
+        assert_eq!(buf.line_of(buf.sel.head), 4); // ramené sur l'en-tête
+        assert_eq!(v.total_rows(), 9);
+        assert_eq!(v.line_of_row(5), (6, 0)); // la rangée 5 est « } » (ligne 6)
+        v.fold_at(&mut buf, 2);
+        assert_eq!(v.folds, vec![(1, 6)]); // le pli intérieur est absorbé
+        assert_eq!((v.total_rows(), v.line_of_row(2), v.row_of_line(8)), (5, (7, 0), 3));
+
+        // Retour à la ligne + pli : les lignes masquées n'ont aucune rangée.
+        v.ensure_rows(4);
+        assert_eq!(v.line_rows(3), 0);
+        assert_eq!(v.line_rows(1), 2); // « fn a() { » = 8 colonnes = 2 rangées de 4
+
+        // Une ligne ajoutée avant le bloc le décale ; une modification dedans le déplie.
+        v.ensure_rows(0);
+        buf.replace(0, 0, "//
+", Sel::caret(0));
+        v.sync(&mut buf);
+        assert_eq!(v.folds, vec![(2, 7)]);
+        assert_eq!(v.total_rows(), buf.rope.len_lines() - 5);
+        let p = buf.line_start(5) + 4; // dans « if y { », sans changer son indentation
+        buf.replace(p, p, "w", Sel::caret(p));
+        v.sync(&mut buf);
+        assert!(v.folds.is_empty());
+        assert_eq!(v.total_rows(), buf.rope.len_lines());
+
+        v.fold_all(&mut buf);
+        assert_eq!(v.folds, vec![(2, 7)]);
+        v.unfold_all();
+        assert_eq!(v.total_rows(), buf.rope.len_lines());
+    }
+
+    #[test]
     fn marks_follow_edits() {
         let mut buf = Buffer::new("a\nb\nc\nd\ne");
         let mut v = View::new(&buf);
@@ -1105,6 +1368,41 @@ mod input {
         run(vec![Event::Text("x".into())], &mut buf, &mut view);
         assert_eq!(buf.text(), "xaa\nxbb\nxcc\nxdd");
     }
+
+    /// Pliage dans l'éditeur réel : clic sur le triangle, flèche bas qui saute le bloc, retour à la ligne.
+    #[test]
+    fn fold_by_click_and_navigate() {
+        let ctx = egui::Context::default();
+        let mut buf = Buffer::new("fn a() {\n    x;\n    y;\n}\nz");
+        let mut view = View::new(&buf);
+        let th = syntect::highlighting::Theme::default();
+        let id = Id::unique("fold_test");
+        let run = |events: Vec<Event>, buf: &mut Buffer, view: &mut View, wrap: bool| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                ui.memory_mut(|mm| mm.request_focus(id));
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true };
+                view.show(ui, id, buf, &set);
+            });
+        };
+        run(vec![], &mut buf, &mut view, false);
+        let font = FontId::monospace(14.0);
+        let (cw, row_h) = ctx.fonts_mut(|f| (f.glyph_width(&font, ' '), f.row_height(&font)));
+        let fold_w = (cw * 1.6).round();
+        let p = pos2(3.0 * cw + cw + fold_w / 2.0, row_h / 2.0); // triangle de la ligne 0
+        let click = |pressed| Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        run(vec![Event::PointerMoved(p), click(true), click(false)], &mut buf, &mut view, false);
+        assert_eq!(view.folds, vec![(0, 2)]);
+        assert_eq!(view.total_rows(), 3);
+        let down = |pressed| Event::Key { key: Key::ArrowDown, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        run(vec![down(true), down(false)], &mut buf, &mut view, false);
+        assert_eq!(buf.line_of(buf.sel.head), 3); // saute les lignes masquées
+        assert_eq!(view.folds, vec![(0, 2)]);
+        run(vec![], &mut buf, &mut view, true); // retour à la ligne avec un pli : pas de panique
+        assert_eq!(view.total_rows(), 3);
+        run(vec![Event::PointerMoved(p), click(true), click(false)], &mut buf, &mut view, false);
+        assert!(view.folds.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1151,6 +1449,17 @@ mod perf {
         buf.insert("x");
         frame(&mut buf, &mut view, true);
         println!("frappe en retour à la ligne: {:?}", t.elapsed());
+        // 77 500 blocs pliés (5 lignes masquées sur 10).
+        let n = buf.rope.len_lines();
+        let t = std::time::Instant::now();
+        view.set_folds((0..n / 10).map(|k| (k * 10, k * 10 + 5)).collect());
+        println!("pliage de {} blocs: {:?}", n / 10, t.elapsed());
+        frame(&mut buf, &mut view, false);
+        let t = std::time::Instant::now();
+        buf.insert("x");
+        frame(&mut buf, &mut view, false);
+        println!("frappe avec plis: {:?}", t.elapsed());
+        view.unfold_all();
         // Multi-curseur : un curseur au début de chaque ligne, puis une frappe.
         let n = buf.rope.len_lines() - 1;
         buf.sel = Sel::caret(0);

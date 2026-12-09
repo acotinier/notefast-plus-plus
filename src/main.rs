@@ -2,7 +2,7 @@
 //! Notefast++ : un éditeur de texte inspiré de Notepad++, en Rust.
 //! Texte en rope, rendu virtualisé (seules les lignes visibles sont dessinées), coloration en arrière-plan :
 //! l'éditeur reste fluide sur des fichiers de plusieurs centaines de Mo.
-// ponytail: pas de vue scindée, macros, plugins ni pliage de code.
+// ponytail: pas de vue scindée, macros ni plugins ; pliage par indentation seulement.
 
 mod buffer;
 mod doc;
@@ -37,6 +37,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
+    Fold, Unfold, FoldAll, UnfoldAll,
     Palette, GoAnything, Escape,
 }
 
@@ -48,7 +49,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
         v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
@@ -104,6 +105,10 @@ impl Cmd {
             NextMark => "Signet suivant",
             PrevMark => "Signet précédent",
             ClearMarks => "Effacer tous les signets",
+            Fold => "Plier le bloc",
+            Unfold => "Déplier le bloc",
+            FoldAll => "Tout plier",
+            UnfoldAll => "Tout déplier",
             Palette => "Palette de commandes…",
             Escape => "Fermer le dialogue",
         }
@@ -132,6 +137,10 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_SHIFT, Key::P, Cmd::Palette),
     (CTRL, Key::P, Cmd::GoAnything),
     (CTRL, Key::J, Cmd::Lines(ops::LineOp::Join)),
+    (Modifiers { alt: true, shift: true, ..Modifiers::COMMAND }, Key::F, Cmd::Unfold),
+    (CTRL_ALT, Key::F, Cmd::Fold),
+    (Modifiers { alt: true, shift: true, ..Modifiers::NONE }, Key::Num0, Cmd::UnfoldAll),
+    (Modifiers::ALT, Key::Num0, Cmd::FoldAll),
     (CTRL_SHIFT, Key::F, Cmd::FindInFiles),
     (CTRL, Key::F, Cmd::Find),
     (CTRL, Key::H, Cmd::Replace),
@@ -1041,6 +1050,17 @@ impl App {
                 }
             }
             Cmd::ClearMarks => self.doc_mut().view.marks.clear(),
+            Cmd::Fold | Cmd::Unfold | Cmd::FoldAll | Cmd::UnfoldAll => {
+                let d = self.doc_mut();
+                let l = d.buf.line_of(d.buf.sel.head);
+                match cmd {
+                    Cmd::Fold => d.view.fold_at(&mut d.buf, l),
+                    Cmd::Unfold => d.view.unfold_at(l),
+                    Cmd::FoldAll => d.view.fold_all(&mut d.buf),
+                    _ => d.view.unfold_all(),
+                }
+                d.view.scroll_to_caret = true;
+            }
             Cmd::CursorUp | Cmd::CursorDown => {
                 let d = self.doc_mut();
                 let up = cmd == Cmd::CursorUp;
@@ -1181,6 +1201,11 @@ impl App {
             ui.menu_button("Affichage", |ui| {
                 ui.checkbox(&mut self.cfg.wrap, "Retour automatique à la ligne");
                 ui.checkbox(&mut self.cfg.line_numbers, "Numéros de ligne");
+                ui.menu_button("Pliage", |ui| {
+                    for c in [Cmd::Fold, Cmd::Unfold, Cmd::FoldAll, Cmd::UnfoldAll] {
+                        item(ui, c, cmds);
+                    }
+                });
                 ui.menu_button("Thème", |ui| {
                     for (i, (name, _)) in theme::THEMES.iter().enumerate() {
                         if i == 0 || i == theme::FIRST_LIGHT {
