@@ -2,7 +2,7 @@
 //! Notefast++ : un éditeur de texte inspiré de Notepad++, en Rust.
 //! Texte en rope, rendu virtualisé (seules les lignes visibles sont dessinées), coloration en arrière-plan :
 //! l'éditeur reste fluide sur des fichiers de plusieurs centaines de Mo.
-// ponytail: pas de macros ni plugins ; pliage par indentation ; vue scindée en deux moitiés fixes.
+// ponytail: pas de plugins ; macros sans la souris ; pliage par indentation ; vue scindée en deux moitiés fixes.
 
 mod buffer;
 mod doc;
@@ -38,6 +38,7 @@ enum Cmd {
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView,
+    MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
 }
 
@@ -50,6 +51,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView,
+            MacroRecord, MacroPlay, MacroPlayToEnd,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
         v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
@@ -111,6 +113,9 @@ impl Cmd {
             UnfoldAll => "Tout déplier",
             Split => "Vue scindée (deux onglets côte à côte)",
             OtherView => "Aller à l'autre vue",
+            MacroRecord => "Macro : démarrer / arrêter l'enregistrement",
+            MacroPlay => "Macro : rejouer",
+            MacroPlayToEnd => "Macro : rejouer jusqu'à la fin du fichier",
             Palette => "Palette de commandes…",
             Escape => "Fermer le dialogue",
         }
@@ -149,6 +154,8 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
     (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
     (Modifiers::NONE, Key::F3, Cmd::FindNext),
+    (CTRL_SHIFT, Key::R, Cmd::MacroRecord),
+    (CTRL, Key::R, Cmd::MacroPlay),
     (CTRL, Key::Backslash, Cmd::Split),
     (Modifiers::NONE, Key::F8, Cmd::OtherView),
     (CTRL, Key::F2, Cmd::ToggleMark),
@@ -279,6 +286,25 @@ enum PalItem {
     Line(usize),
 }
 
+/// Une étape de macro : une commande (Ctrl+D…) ou un événement clavier de l'éditeur.
+#[derive(Clone, Debug)]
+enum Step {
+    Cmd(Cmd),
+    Ev(egui::Event),
+}
+
+impl Cmd {
+    /// Commandes d'édition rejouables. Les dialogues, onglets et fichiers ne s'enregistrent pas.
+    fn recordable(self) -> bool {
+        use Cmd::*;
+        matches!(
+            self,
+            FindNext | FindPrev | Duplicate | DeleteLine | MoveUp | MoveDown | Comment | Upper | Lower | TitleCase | InvertCase
+                | TrimTrailing | Lines(_) | SelectNext | CursorUp | CursorDown | ToggleMark | NextMark | PrevMark
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FindAct { Next, Prev, Count, SelectAll, ListAll, InFiles, Replace, ReplaceAll, ReplaceAllDocs }
 
@@ -307,6 +333,8 @@ struct App {
     other: Option<u64>,
     /// Le panneau actif est celui de droite.
     active_right: bool,
+    recording: Option<Vec<Step>>,
+    macro_steps: Vec<Step>,
     /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
     backed: HashMap<u64, u64>,
     saver: Option<std::thread::JoinHandle<()>>,
@@ -380,6 +408,8 @@ impl App {
             shown_uid: 0,
             other: None,
             active_right: false,
+            recording: None,
+            macro_steps: vec![],
             backed: HashMap::new(),
             saver: None,
             session_sig: 0,
@@ -762,6 +792,39 @@ impl App {
         }
     }
 
+    /// Rejoue la macro une fois, ou jusqu'à la fin du fichier (s'arrête dès qu'une passe
+    /// n'avance plus, pour ne jamais boucler indéfiniment).
+    fn play_macro(&mut self, ctx: &egui::Context, to_end: bool) {
+        if self.recording.is_some() || self.macro_steps.is_empty() {
+            self.status = "Aucune macro : Ctrl+Maj+R pour en enregistrer une".into();
+            return;
+        }
+        let steps = self.macro_steps.clone();
+        let mut runs = 0;
+        loop {
+            let before = (self.doc().buf.line_of(self.doc().buf.sel.head), self.doc().buf.sel.head);
+            for st in &steps {
+                match st {
+                    Step::Cmd(c) => self.run(ctx, *c),
+                    Step::Ev(e) => {
+                        let d = self.doc_mut();
+                        d.view.play(ctx, &mut d.buf, e.clone());
+                    }
+                }
+            }
+            runs += 1;
+            let b = &self.doc().buf;
+            let after = (b.line_of(b.sel.head), b.sel.head);
+            if !to_end || after <= before || b.sel.head >= b.len() || runs >= 1_000_000 {
+                break;
+            }
+        }
+        if to_end {
+            self.status = format!("Macro rejouée {runs} fois");
+        }
+        self.doc_mut().view.scroll_to_caret = true;
+    }
+
     /// Vide le panneau des résultats (et arrête une recherche en cours).
     fn new_results(&mut self, title: String) {
         self.results.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1001,6 +1064,19 @@ impl App {
                     self.active = i;
                 }
             }
+            Cmd::MacroRecord => match self.recording.take() {
+                Some(steps) => {
+                    self.status = format!("Macro enregistrée ({} étapes) : Ctrl+R pour la rejouer", steps.len());
+                    self.macro_steps = steps;
+                }
+                None => {
+                    self.recording = Some(vec![]);
+                    self.status = "Enregistrement de la macro… (Ctrl+Maj+R pour arrêter)".into();
+                    self.focus_editor(ctx);
+                }
+            },
+            Cmd::MacroPlay => self.play_macro(ctx, false),
+            Cmd::MacroPlayToEnd => self.play_macro(ctx, true),
             Cmd::ToggleWrap => self.cfg.wrap ^= true,
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
@@ -1191,6 +1267,11 @@ impl App {
                 item(ui, Cmd::MoveDown, cmds);
                 ui.separator();
                 item(ui, Cmd::Comment, cmds);
+                ui.menu_button("Macro", |ui| {
+                    for c in [Cmd::MacroRecord, Cmd::MacroPlay, Cmd::MacroPlayToEnd] {
+                        item(ui, c, cmds);
+                    }
+                });
                 ui.menu_button("Multi-curseur", |ui| {
                     for c in [Cmd::SelectNext, Cmd::SelectAllOcc, Cmd::CursorUp, Cmd::CursorDown] {
                         item(ui, c, cmds);
@@ -1383,6 +1464,10 @@ impl App {
         let weak = |t: String| RichText::new(t).color(pal.muted).size(12.5);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
+            if self.recording.is_some() {
+                ui.label(RichText::new("● REC").color(Color32::from_rgb(230, 70, 70)).size(12.5).strong())
+                    .on_hover_text("Enregistrement de macro : Ctrl+Maj+R pour arrêter");
+            }
             ui.label(weak(format!("Ln {}, Col {}", line + 1, col)));
             if cursors > 1 {
                 ui.label(weak(format!("{cursors} curseurs")));
@@ -1737,6 +1822,21 @@ impl App {
         } else if zoom < 1.0 {
             cmds.push(Cmd::ZoomOut);
         }
+        // Macro : on enregistre les commandes d'édition, puis ce que l'éditeur va recevoir.
+        let editing = ctx.memory(|m| m.has_focus(editor_id(self.doc().uid)));
+        if let Some(rec) = &mut self.recording {
+            rec.extend(keys.iter().filter(|c| c.recordable()).map(|&c| Step::Cmd(c)));
+            if editing {
+                ctx.input(|i| {
+                    rec.extend(i.events.iter().filter(|e| match e {
+                        egui::Event::Key { pressed, .. } => *pressed,
+                        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut => true,
+                        egui::Event::Ime(egui::ImeEvent::Commit(_)) => true,
+                        _ => false,
+                    }).cloned().map(Step::Ev));
+                });
+            }
+        }
         for c in keys {
             self.run(&ctx, c);
         }
@@ -1884,6 +1984,52 @@ mod tests {
                 assert!(!more_specific, "{c2:?} ({m2:?}) doit précéder {c1:?} ({m1:?})");
             }
         }
+    }
+
+    /// Macro enregistrée au clavier puis rejouée jusqu'à la fin du fichier : ajoute « ; » à
+    /// chaque ligne (Fin, « ; », flèche bas), et Ctrl+D (commande) est rejoué aussi.
+    #[test]
+    fn macro_record_and_play_to_end() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let key = |k: Key, m: Modifiers| vec![
+            egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m },
+            egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m },
+        ];
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("a".into())]);
+        frame(&mut app, key(Key::Enter, Modifiers::NONE));
+        frame(&mut app, vec![egui::Event::Text("b".into())]);
+        frame(&mut app, key(Key::Enter, Modifiers::NONE));
+        frame(&mut app, vec![egui::Event::Text("c".into())]);
+        frame(&mut app, key(Key::Home, CTRL));
+        assert_eq!(app.doc().buf.text(), "a\nb\nc");
+
+        frame(&mut app, key(Key::R, CTRL_SHIFT)); // début d'enregistrement
+        frame(&mut app, key(Key::End, Modifiers::NONE));
+        frame(&mut app, vec![egui::Event::Text(";".into())]);
+        frame(&mut app, key(Key::ArrowDown, Modifiers::NONE));
+        frame(&mut app, key(Key::R, CTRL_SHIFT)); // fin
+        assert!(app.recording.is_none());
+        assert_eq!(app.macro_steps.len(), 3);
+        assert_eq!(app.doc().buf.text(), "a;\nb\nc");
+
+        frame(&mut app, key(Key::R, CTRL)); // une fois
+        assert_eq!(app.doc().buf.text(), "a;\nb;\nc");
+        app.run(&ctx, Cmd::MacroPlayToEnd);
+        assert_eq!(app.doc().buf.text(), "a;\nb;\nc;");
+
+        // Une commande d'édition enregistrée (Ctrl+D) est rejouée.
+        frame(&mut app, key(Key::R, CTRL_SHIFT));
+        frame(&mut app, key(Key::D, CTRL));
+        frame(&mut app, key(Key::R, CTRL_SHIFT));
+        frame(&mut app, key(Key::R, CTRL));
+        assert_eq!(app.doc().buf.text(), "a;\nb;\nc;\nc;\nc;");
     }
 
     /// Vue scindée dans l'application complète, sans fenêtre : clic dans le panneau de droite,

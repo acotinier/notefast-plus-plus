@@ -918,10 +918,23 @@ impl View {
     /// Clavier : navigation et édition.
     fn keys(&mut self, ui: &egui::Ui, buf: &mut Buffer, page: usize) {
         let events = ui.input(|i| i.events.clone());
+        self.apply_events(ui.ctx(), buf, page, events);
+    }
+
+    /// Rejoue un événement clavier enregistré (macro), comme si l'utilisateur le tapait.
+    pub fn play(&mut self, ctx: &egui::Context, buf: &mut Buffer, ev: Event) {
+        self.apply_events(ctx, buf, self.rows_visible, vec![ev]);
+        self.sync(buf);
+    }
+
+    fn apply_events(&mut self, ctx: &egui::Context, buf: &mut Buffer, page: usize, events: Vec<Event>) {
         let mut edited = false;
         let mut moved = false;
         let pairs = self.pairs;
         for ev in events {
+            // Plusieurs événements dans la même image : la table des lignes doit suivre chaque
+            // modification avant le déplacement suivant (Entrée puis flèche haut…).
+            self.sync(buf);
             match ev {
                 Event::Text(t) if !t.is_empty() && t != "\n" && t != "\r" && t != "\t" => {
                     buf.each_sel(|b, _| b.type_text(&t, pairs));
@@ -945,13 +958,13 @@ impl View {
                 Event::Copy => {
                     let t = buf.copy_text();
                     if !t.is_empty() {
-                        ui.ctx().copy_text(t);
+                        ctx.copy_text(t);
                     }
                 }
                 Event::Cut => {
                     let t = buf.copy_text();
                     if !t.is_empty() {
-                        ui.ctx().copy_text(t);
+                        ctx.copy_text(t);
                         buf.each_sel(|b, _| b.insert(""));
                         edited = true;
                     }
@@ -1005,7 +1018,7 @@ impl View {
             }
         }
         if edited || moved {
-            self.blink = ui.input(|i| i.time);
+            self.blink = ctx.input(|i| i.time);
             self.scroll_to_caret = true;
         }
         if edited {
