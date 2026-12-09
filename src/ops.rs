@@ -480,3 +480,144 @@ mod tests {
         assert_eq!(map_line(&h, 0, false), 0);
     }
 }
+
+/// Outils de texte (menu Édition > Convertir), appliqués à la sélection ou à tout le document.
+/// None : l'entrée n'est pas valide (Base64, URL ou JSON mal formé).
+pub mod convert {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn base64_encode(s: &str) -> Option<String> {
+        let mut out = String::new();
+        for c in s.as_bytes().chunks(3) {
+            let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+            for i in 0..4 {
+                out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        Some(out)
+    }
+
+    /// Accepte aussi l'alphabet des URL (-_), les blancs et l'absence de `=`.
+    pub fn base64_decode(s: &str) -> Option<String> {
+        let (mut bytes, mut n, mut bits) = (vec![], 0u32, 0);
+        for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+            let v = match c {
+                b'-' => 62,
+                b'_' => 63,
+                _ => B64.iter().position(|&x| x == c)? as u32,
+            };
+            n = n << 6 | v;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((n >> bits) as u8);
+            }
+        }
+        String::from_utf8(bytes).ok()
+    }
+
+    pub fn url_encode(s: &str) -> Option<String> {
+        Some(s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect())
+    }
+
+    pub fn url_decode(s: &str) -> Option<String> {
+        let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+        while i < b.len() {
+            match b[i] {
+                b'%' => {
+                    out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+                    i += 3;
+                }
+                b'+' => (out.push(b' '), i += 1).1,
+                c => (out.push(c), i += 1).1,
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+
+    /// Remet en forme un JSON valide sans changer l'ordre des clés ni les nombres (on ne repasse
+    /// pas par serde_json, qui trierait les clés). `indent` vide = minifié.
+    fn json(s: &str, indent: &str) -> Option<String> {
+        serde_json::from_str::<serde::de::IgnoredAny>(s).ok()?;
+        let (mut out, mut depth, mut in_str, mut esc) = (String::new(), 0usize, false, false);
+        let nl = |out: &mut String, d: usize| {
+            if !indent.is_empty() {
+                out.push('\n');
+                out.push_str(&indent.repeat(d));
+            }
+        };
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if in_str {
+                out.push(c);
+                (esc, in_str) = (!esc && c == '\\', esc || c != '"');
+                continue;
+            }
+            match c {
+                '"' => (out.push(c), in_str = true).1,
+                '{' | '[' => {
+                    out.push(c);
+                    // Objet ou tableau vide : reste sur une ligne.
+                    while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                        chars.next();
+                    }
+                    if chars.peek().is_some_and(|&n| n == '}' || n == ']') {
+                        out.push(chars.next().unwrap());
+                    } else {
+                        depth += 1;
+                        nl(&mut out, depth);
+                    }
+                }
+                '}' | ']' => {
+                    depth -= 1;
+                    nl(&mut out, depth);
+                    out.push(c);
+                }
+                ',' => {
+                    out.push(c);
+                    nl(&mut out, depth);
+                }
+                ':' => out.push_str(if indent.is_empty() { ":" } else { ": " }),
+                c if c.is_whitespace() => {}
+                c => out.push(c),
+            }
+        }
+        Some(out)
+    }
+
+    pub fn json_pretty(s: &str) -> Option<String> {
+        json(s, "    ")
+    }
+
+    pub fn json_minify(s: &str) -> Option<String> {
+        json(s, "")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn round_trips() {
+            for s in ["", "a", "ab", "abc", "Hé, ça va ? ✓"] {
+                assert_eq!(base64_decode(&base64_encode(s).unwrap()).as_deref(), Some(s));
+                assert_eq!(url_decode(&url_encode(s).unwrap()).as_deref(), Some(s));
+            }
+            assert_eq!(base64_encode("Man").as_deref(), Some("TWFu"));
+            assert_eq!(base64_encode("Ma").as_deref(), Some("TWE="));
+            assert_eq!(base64_decode("TWE").as_deref(), Some("Ma"));
+            assert_eq!(base64_decode("@@"), None);
+            assert_eq!(url_encode("a b/é").as_deref(), Some("a%20b%2F%C3%A9"));
+            assert_eq!(url_decode("a+b%2").as_deref(), None);
+        }
+
+        #[test]
+        fn json_keeps_key_order_and_strings() {
+            let src = r#"{"z":1,"a":[1, 2,{}],"s":"x, {y}: \"q\"","e":[]}"#;
+            let pretty = json_pretty(src).unwrap();
+            assert_eq!(pretty, "{\n    \"z\": 1,\n    \"a\": [\n        1,\n        2,\n        {}\n    ],\n    \"s\": \"x, {y}: \\\"q\\\"\",\n    \"e\": []\n}");
+            assert_eq!(json_minify(&pretty).unwrap(), r#"{"z":1,"a":[1,2,{}],"s":"x, {y}: \"q\"","e":[]}"#);
+            assert_eq!(json_pretty("{oops}"), None);
+        }
+    }
+}

@@ -116,6 +116,29 @@ impl Buffer {
         }).collect::<Vec<_>>().join("\n")
     }
 
+    /// Sans sélection (un seul curseur), copier ou couper prend la ligne entière, saut de ligne
+    /// compris (comme VS Code, Sublime ou Visual Studio). Rend ce texte, ou None s'il y a une sélection.
+    pub fn whole_line(&self) -> Option<String> {
+        (self.extra.is_empty() && self.sel.is_empty()).then(|| self.line_text(self.line_of(self.sel.head)) + "\n")
+    }
+
+    /// Coupe la ligne du curseur (voir `whole_line`) ; le curseur reste en début de la ligne suivante.
+    pub fn cut_line(&mut self) {
+        let l = self.line_of(self.sel.head);
+        let a = self.line_start(l);
+        let b = if l + 1 < self.rope.len_lines() { self.line_start(l + 1) } else { self.len() };
+        // Dernière ligne sans saut de ligne final : on retire celui d'avant.
+        let a = if l > 0 && !self.slice(a, b).ends_with('\n') { a - 1 } else { a };
+        self.replace(a, b, "", Sel::caret(a));
+    }
+
+    /// Colle une ligne copiée entière au-dessus de la ligne du curseur, qui garde sa colonne.
+    pub fn paste_line(&mut self, t: &str) {
+        let a = self.line_start(self.line_of(self.sel.head));
+        let n = t.chars().count();
+        self.replace(a, a, t, Sel::caret(self.sel.head + n));
+    }
+
     /// Fusionne les sélections qui se chevauchent ; garde la principale.
     pub fn normalize_sels(&mut self) {
         if self.extra.is_empty() {
@@ -493,6 +516,22 @@ impl Buffer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn whole_line_copy_cut_paste() {
+        let mut b = Buffer::new("one\ntwo\nthree");
+        b.sel = Sel::caret(5); // « t|wo »
+        assert_eq!(b.whole_line().as_deref(), Some("two\n"));
+        b.cut_line();
+        assert_eq!((b.text().as_str(), b.sel.head), ("one\nthree", 4));
+        b.paste_line("two\n");
+        assert_eq!((b.text().as_str(), b.sel.head), ("one\ntwo\nthree", 8));
+        b.sel = Sel::caret(b.len()); // dernière ligne, sans saut de ligne final
+        b.cut_line();
+        assert_eq!(b.text(), "one\ntwo");
+        b.sel = Sel { anchor: 0, head: 2 };
+        assert_eq!(b.whole_line(), None);
+    }
+
     use super::*;
 
     #[test]

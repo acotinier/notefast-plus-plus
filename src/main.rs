@@ -47,6 +47,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
+    ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -58,10 +59,11 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
-            MacroRecord, MacroPlay, MacroPlayToEnd,
+            MacroRecord, MacroPlay, MacroPlayToEnd, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
-        v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
+        v.extend([ToggleWrap, ToggleLineNumbers, ToggleWhitespace, ToggleIndentGuides, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
         v
     }
 
@@ -105,6 +107,8 @@ impl Cmd {
             ZoomReset => t("Zoom par défaut"),
             ToggleWrap => t("Retour automatique à la ligne"),
             ToggleLineNumbers => t("Numéros de ligne"),
+            ToggleWhitespace => t("Afficher les espaces et tabulations"),
+            ToggleIndentGuides => t("Guides d'indentation"),
             Symbols => t("Liste des fonctions"),
             Complete => t("Compléter le mot"),
             Compare => t("Comparer avec l'onglet précédent"),
@@ -133,6 +137,16 @@ impl Cmd {
             MacroPlayToEnd => t("Macro : rejouer jusqu'à la fin du fichier"),
             Palette => t("Palette de commandes…"),
             Escape => t("Fermer le dialogue"),
+            GotoBrace => t("Aller à l'accolade correspondante"),
+            InsertDate => t("Insérer la date et l'heure"),
+            FullScreen => t("Plein écran"),
+            AlwaysOnTop => t("Toujours au premier plan"),
+            B64Enc => t("Encoder en Base64"),
+            B64Dec => t("Décoder le Base64"),
+            UrlEnc => t("Encoder pour une URL (%XX)"),
+            UrlDec => t("Décoder une URL (%XX)"),
+            JsonPretty => t("Mettre en forme le JSON"),
+            JsonMinify => t("Compacter le JSON"),
         }
     }
 }
@@ -241,6 +255,9 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::SHIFT, Key::F2, Cmd::PrevMark),
     (Modifiers::NONE, Key::F2, Cmd::NextMark),
     (CTRL, Key::G, Cmd::GoTo),
+    (CTRL, Key::B, Cmd::GotoBrace),
+    (Modifiers::NONE, Key::F5, Cmd::InsertDate),
+    (Modifiers::NONE, Key::F11, Cmd::FullScreen),
     (CTRL_SHIFT, Key::D, Cmd::SelectNext),
     (CTRL, Key::D, Cmd::Duplicate),
     (CTRL_SHIFT, Key::L, Cmd::DeleteLine),
@@ -333,11 +350,18 @@ struct Config {
     /// Fenêtre à la dernière fermeture : position (bord extérieur) et taille intérieure en points, puis pixels par point.
     window: Option<[f32; 5]>,
     maximized: bool,
+    on_top: bool,
+    indent_guides: bool,
+    show_ws: bool,
+    /// Enregistrer les fichiers modifiés (qui ont un chemin) quand la fenêtre perd le focus.
+    auto_save: bool,
+    trim_on_save: bool,
+    final_newline: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, auto_save: false, trim_on_save: false, final_newline: false }
     }
 }
 
@@ -490,6 +514,7 @@ struct App {
     complete: Option<Complete>,
     /// Onglet actif à l'écran : la ligne sous la barre d'onglets s'interrompt sous lui.
     tab_rect: Option<Rect>,
+    focused: bool,
     /// Intégration à l'Explorateur, lue dans le registre à la première ouverture du menu.
     shell: Option<shell::State>,
     update: Update,
@@ -600,6 +625,7 @@ impl App {
             macro_steps: vec![],
             complete: None,
             tab_rect: None,
+            focused: true,
             shell: None,
             update: Update::None,
             update_rx,
@@ -843,6 +869,19 @@ impl App {
                 }
             }
         };
+        let (trim, nl) = (self.cfg.trim_on_save, self.cfg.final_newline);
+        let b = &mut self.docs[i].buf;
+        let text = b.text();
+        let mut clean = if trim { ops::trim_trailing(&text) } else { text.clone() };
+        if nl && !clean.is_empty() && !clean.ends_with('\n') {
+            clean.push('\n');
+        }
+        if clean != text {
+            let head = b.sel.head.min(clean.chars().count());
+            let len = b.len();
+            b.extra.clear();
+            b.replace(0, len, &clean, Sel::caret(head));
+        }
         match self.docs[i].save_to(&path) {
             Ok(()) => {
                 if save_as || self.docs[i].lang == "Plain Text" {
@@ -896,6 +935,25 @@ impl App {
         d.buf.lines_op(f);
         d.view.scroll_to_caret = true;
         self.focus_editor(ctx);
+    }
+
+    /// Outil de conversion sur la sélection, ou sur tout le document s'il n'y en a pas.
+    fn convert(&mut self, ctx: &egui::Context, f: fn(&str) -> Option<String>, what: &str) {
+        let d = self.doc_mut();
+        let (mut a, mut b) = d.buf.sel.range();
+        if a == b {
+            (a, b) = (0, d.buf.len());
+        }
+        match f(&d.buf.slice(a, b)) {
+            Some(out) => {
+                let n = out.chars().count();
+                d.buf.extra.clear();
+                d.buf.replace(a, b, &out, Sel { anchor: a, head: a + n });
+                d.view.scroll_to_caret = true;
+                self.focus_editor(ctx);
+            }
+            None => self.status = tf!("{} invalide", "Invalid {}", what),
+        }
     }
 
     fn regex(&mut self) -> Option<regex::Regex> {
@@ -1622,6 +1680,32 @@ impl App {
             Cmd::FindNext => self.find_act(ctx, FindAct::Next),
             Cmd::FindPrev => self.find_act(ctx, FindAct::Prev),
             Cmd::GoTo => self.goto = Some(String::new()),
+            Cmd::GotoBrace => {
+                let d = self.doc_mut();
+                if editor::goto_brace(&mut d.buf) {
+                    d.view.scroll_to_caret = true;
+                }
+            }
+            Cmd::InsertDate => {
+                let now = local_time();
+                let d = self.doc_mut();
+                d.buf.each_sel(|b, _| b.insert(&now));
+                d.view.scroll_to_caret = true;
+            }
+            Cmd::FullScreen => {
+                let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
+            }
+            Cmd::AlwaysOnTop => {
+                self.cfg.on_top ^= true;
+                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.cfg.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+            }
+            Cmd::B64Enc => self.convert(ctx, ops::convert::base64_encode, "Base64"),
+            Cmd::B64Dec => self.convert(ctx, ops::convert::base64_decode, "Base64"),
+            Cmd::UrlEnc => self.convert(ctx, ops::convert::url_encode, "URL"),
+            Cmd::UrlDec => self.convert(ctx, ops::convert::url_decode, "URL"),
+            Cmd::JsonPretty => self.convert(ctx, ops::convert::json_pretty, "JSON"),
+            Cmd::JsonMinify => self.convert(ctx, ops::convert::json_minify, "JSON"),
             Cmd::Undo | Cmd::Redo | Cmd::SelectAll => {
                 let d = self.doc_mut();
                 d.buf.extra.clear();
@@ -1681,6 +1765,8 @@ impl App {
             Cmd::MacroPlayToEnd => self.play_macro(ctx, true),
             Cmd::ToggleWrap => self.cfg.wrap ^= true,
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
+            Cmd::ToggleWhitespace => self.cfg.show_ws ^= true,
+            Cmd::ToggleIndentGuides => self.cfg.indent_guides ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
             Cmd::Complete => self.start_completion(),
             Cmd::Compare => self.toggle_compare(),
@@ -1898,6 +1984,14 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     }
                     item(ui, Cmd::TrimTrailing, cmds);
                 });
+                ui.menu_button(t("Convertir"), |ui| {
+                    for c in [Cmd::B64Enc, Cmd::B64Dec, Cmd::UrlEnc, Cmd::UrlDec, Cmd::JsonPretty, Cmd::JsonMinify] {
+                        item(ui, c, cmds);
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(t("Sur la sélection, ou tout le document s'il n'y en a pas.")).small().weak());
+                });
+                item(ui, Cmd::InsertDate, cmds);
                 ui.separator();
                 ui.menu_button(t("Conversion des fins de ligne"), |ui| {
                     let d = &mut self.docs[self.active];
@@ -1916,6 +2010,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 item(ui, Cmd::FindNext, cmds);
                 item(ui, Cmd::FindPrev, cmds);
                 item(ui, Cmd::GoTo, cmds);
+                item(ui, Cmd::GotoBrace, cmds);
                 item(ui, Cmd::GoAnything, cmds);
                 ui.menu_button(t("Signets"), |ui| {
                     for c in [Cmd::ToggleMark, Cmd::NextMark, Cmd::PrevMark, Cmd::ClearMarks] {
@@ -1932,6 +2027,8 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 }
                 ui.checkbox(&mut self.cfg.wrap, t("Retour automatique à la ligne"));
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
+                ui.checkbox(&mut self.cfg.indent_guides, Cmd::ToggleIndentGuides.label());
+                ui.checkbox(&mut self.cfg.show_ws, Cmd::ToggleWhitespace.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::ToggleWhitespace));
                 ui.checkbox(&mut self.cfg.symbols, Cmd::Symbols.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::Symbols));
                 item(ui, Cmd::Compare, cmds);
                 ui.menu_button(t("Pliage"), |ui| {
@@ -1953,9 +2050,21 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 item(ui, Cmd::ZoomIn, cmds);
                 item(ui, Cmd::ZoomOut, cmds);
                 item(ui, Cmd::ZoomReset, cmds);
+                ui.separator();
+                item(ui, Cmd::FullScreen, cmds);
+                let mut top = self.cfg.on_top;
+                if ui.checkbox(&mut top, Cmd::AlwaysOnTop.label()).changed() {
+                    cmds.push(Cmd::AlwaysOnTop);
+                }
             });
             ui.menu_button(t("Paramètres"), |ui| {
                 ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
+                ui.menu_button(t("Enregistrement"), |ui| {
+                    ui.checkbox(&mut self.cfg.auto_save, t("Enregistrer automatiquement en quittant la fenêtre"))
+                        .on_hover_text(t("Les fichiers déjà enregistrés une fois ; les autres restent gardés par la session."));
+                    ui.checkbox(&mut self.cfg.trim_on_save, t("Supprimer les espaces de fin en enregistrant"));
+                    ui.checkbox(&mut self.cfg.final_newline, t("Terminer le fichier par un saut de ligne"));
+                });
                 item(ui, Cmd::KeyBindings, cmds);
                 ui.checkbox(&mut self.cfg.check_updates, t("Rechercher les mises à jour au lancement"));
                 ui.menu_button(t("Intégration à Windows"), |ui| {
@@ -2040,6 +2149,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         let (mut close, mut new, mut tab_act) = (None, false, None);
+        let (mut rects, mut dragged) = (vec![], None);
         ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -2049,7 +2159,13 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     let active = i == self.active;
                     let color = if active { pal.fg } else { pal.muted };
                     let galley = ui.painter().layout_no_wrap(d.title(), font.clone(), color);
-                    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 46.0, 32.0), Sense::click());
+                    // Identifiant lié au document, pas à la position : le glisser suit l'onglet déplacé.
+                    let (_, rect) = ui.allocate_space(vec2(galley.size().x + 46.0, 32.0));
+                    let r = ui.interact(rect, Id::unique(("tab", d.uid)), Sense::click_and_drag());
+                    rects.push(rect);
+                    if r.dragged() {
+                        dragged = Some(i);
+                    }
                     let p = ui.painter();
                     let bg = if active { pal.bg } else if r.hovered() { theme::mix(pal.panel, pal.fg, 0.06) } else { pal.panel };
                     p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, bg);
@@ -2111,6 +2227,22 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 new |= ui.allocate_rect(rest, Sense::click()).double_clicked();
             });
         });
+        // Glisser un onglet : il change de place dès que le pointeur passe le milieu d'un voisin.
+        if let (Some(i), Some(x)) = (dragged, ui.input(|inp| inp.pointer.interact_pos()).map(|p| p.x)) {
+            let j = if x < rects[i].left() {
+                rects.iter().position(|r| x < r.center().x).unwrap_or(i)
+            } else if x > rects[i].right() {
+                rects.iter().rposition(|r| x > r.center().x).unwrap_or(i)
+            } else {
+                i
+            };
+            if j != i {
+                let uid = self.docs[self.active].uid;
+                let d = self.docs.remove(i);
+                self.docs.insert(j, d);
+                self.active = self.docs.iter().position(|d| d.uid == uid).unwrap_or(0);
+            }
+        }
         if let Some(i) = close {
             self.close(i);
         }
@@ -2170,6 +2302,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         let size = tf!("{n} ligne{} · {}", "{n} line{} · {}", if n > 1 { "s" } else { "" }, human_size(b.rope.len_bytes()));
         let b_lines = b.rope.len_lines();
         let cursors = b.extra.len() + 1;
+        let words = if sb > sa && sb - sa <= 1_000_000 { b.slice(sa, sb).split_whitespace().count() } else { 0 };
         let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
         let weak = |t: String| RichText::new(t).color(pal.muted).size(12.5);
         ui.horizontal(|ui| {
@@ -2178,11 +2311,13 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.label(RichText::new("● REC").color(Color32::from_rgb(230, 70, 70)).size(12.5).strong())
                     .on_hover_text(t("Enregistrement de macro : Ctrl+Maj+R pour arrêter"));
             }
-            ui.label(weak(format!("Ln {}, Col {}", line + 1, col)));
+            if ui.add(egui::Label::new(weak(format!("Ln {}, Col {}", line + 1, col))).sense(Sense::click())).on_hover_text(t("Aller à la ligne (Ctrl+G)")).clicked() {
+                self.goto = Some(String::new());
+            }
             if cursors > 1 {
                 ui.label(weak(tf!("{cursors} curseurs", "{cursors} cursors")));
             } else if sb > sa {
-                ui.label(weak(tf!("{} sélectionné(s), {sel_lines} ligne(s)", "{} selected, {sel_lines} line(s)", sb - sa)));
+                ui.label(weak(tf!("{} sélectionné(s), {words} mot(s), {sel_lines} ligne(s)", "{} selected, {words} word(s), {sel_lines} line(s)", sb - sa)));
             }
             ui.label(weak(size));
             // Seulement sur les gros fichiers : ailleurs la coloration finit en quelques ms (pas de clignotement).
@@ -2285,7 +2420,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
-        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close };
+        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides, show_ws: self.cfg.show_ws };
         let uid = d.uid;
         let resp = d.view.show(ui, editor_id(uid), &mut d.buf, &set);
         // Clic droit dans l'autre panneau de la vue scindée : les commandes visent ce document.
@@ -2787,6 +2922,14 @@ impl App {
 
         let pal = self.pal();
         let bar = |m: egui::Margin| egui::Frame::NONE.fill(pal.panel).inner_margin(m);
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if std::mem::replace(&mut self.focused, focused) && !focused && self.cfg.auto_save {
+            for i in 0..self.docs.len() {
+                if self.docs[i].dirty() && self.docs[i].path.is_some() {
+                    self.save(i, false);
+                }
+            }
+        }
         // Taille et position, retrouvées au prochain lancement (pas celles d'une fenêtre réduite
         // ou agrandie : on garde la taille « normale » et on note seulement l'agrandissement).
         let (outer, inner, max, min) = ctx.input(|i| {
@@ -3006,6 +3149,12 @@ fn icon_button(ui: &mut egui::Ui, pal: &theme::Palette, icon: Icon) -> egui::Res
     r
 }
 
+/// Date et heure locales, « 2026-12-09 15:42 » (triable, comprise partout).
+fn local_time() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+}
+
 fn item(ui: &mut egui::Ui, cmd: Cmd, cmds: &mut Vec<Cmd>) {
     let sc = match cmd {
         Cmd::Undo => "Ctrl+Z".into(),
@@ -3068,6 +3217,9 @@ fn main() -> eframe::Result {
     }
     if cfg.maximized {
         viewport = viewport.with_maximized(true);
+    }
+    if cfg.on_top {
+        viewport = viewport.with_always_on_top();
     }
     let opts = eframe::NativeOptions { viewport, ..Default::default() };
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -3209,6 +3361,32 @@ mod tests {
         app.tab_action(&ctx, 0, TabAct::OtherView); // un seul onglet : un nouveau est créé
         assert_eq!(app.docs.len(), 2);
         assert_eq!(app.other, Some(uids[1]));
+    }
+
+    /// Glisser le premier onglet tout à droite : il passe en dernier et reste l'onglet actif.
+    #[test]
+    fn drag_tab_to_reorder() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        while app.docs.len() < 3 {
+            app.new_doc();
+        }
+        app.active = 0;
+        let uids: Vec<u64> = app.docs.iter().map(|d| d.uid).collect();
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        frame(&mut app, vec![]);
+        let c = app.tab_rect.unwrap().center();
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(c), button(c, true)]);
+        for x in [c.x + 20.0, c.x + 150.0, c.x + 300.0, c.x + 400.0] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos2(x, c.y))]);
+        }
+        frame(&mut app, vec![button(pos2(c.x + 400.0, c.y), false)]);
+        assert_eq!(app.docs.iter().map(|d| d.uid).collect::<Vec<_>>(), [uids[1], uids[2], uids[0]]);
+        assert_eq!(app.doc().uid, uids[0]);
     }
 
     /// Comparaison : l'onglet précédent à gauche, couleurs sur les lignes qui diffèrent, F7 pour

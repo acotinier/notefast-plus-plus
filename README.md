@@ -44,6 +44,14 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - sort lines (A→Z, Z→A, case-insensitive, natural order);
   - remove duplicate or empty lines;
   - join lines, trim spaces, convert tabs ↔ spaces.
+- **Small things that save time**:
+  - `Ctrl+C` / `Ctrl+X` with nothing selected copy or cut the whole line, and pasting it puts it back above the current line;
+  - drag tabs to reorder them;
+  - indent guides, and spaces and tabs shown as dots and arrows (View menu);
+  - `Ctrl+B` jumps to the matching bracket, `F5` inserts the date and time, `F11` is full screen, and the window can stay on top;
+  - Edit > Convert: Base64 and URL encode/decode, JSON format and minify (key order is kept);
+  - Settings > Saving: save automatically when you leave the window, trim trailing spaces and end files with a newline on save;
+  - the status bar counts selected words, and a click on "Ln, Col" opens Go to line.
 - **Word completion** (`Ctrl+Space`): words from the document that start like the one you are typing; keep typing to narrow the list, `Enter` or `Tab` inserts. A single match is inserted at once.
 - **Compare two files** (`Ctrl+Alt+C`), built in where Notepad++ needs a plugin: the tab is shown next to the previous one, changed lines in amber, added in green, removed in red, with markers along the scrollbar. `F7` / `Shift+F7` move both sides to the next or previous difference; the comparison follows your edits. Hatched blank rows keep matching lines level, and both sides scroll together.
 - **Function list** (`Ctrl+Shift+O`): a side panel with the functions, types and modules of the file (Rust, Python, JavaScript/TypeScript, Go, C/C++/C#/Java/PHP/Kotlin…, Markdown headings). The one around the caret is highlighted; type to filter, `Enter` jumps.

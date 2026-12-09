@@ -215,6 +215,9 @@ pub struct Settings<'a> {
     pub theme: &'a Theme,
     /// Fermeture automatique des parenthèses et guillemets.
     pub auto_close: bool,
+    pub indent_guides: bool,
+    /// Espaces et tabulations visibles (points et flèches).
+    pub show_ws: bool,
 }
 
 impl View {
@@ -835,6 +838,41 @@ impl View {
                     }
                 }
             }
+            let x_at = |d: usize| rw.x + (d - rw.d0) as f32 * cw;
+            // Guides d'indentation, aux colonnes 0, TAB, 2×TAB… avant le texte ; une ligne vide prend
+            // l'indentation de la ligne non vide suivante, pour que les guides ne s'interrompent pas.
+            if set.indent_guides && rw.d0 == 0 {
+                let ind = indent_of(&buf.rope, rw.line)
+                    .or_else(|| (rw.line + 1..buf.rope.len_lines().min(rw.line + 100)).find_map(|l| indent_of(&buf.rope, l)))
+                    .unwrap_or(0);
+                let guide = Stroke::new(1.0, fg.gamma_multiply(0.12));
+                for d in (TAB..ind).step_by(TAB) {
+                    let x = x_at(d).round() + 0.5;
+                    text_painter.vline(x, rw.y..=rw.y + row_h, guide);
+                }
+            }
+            if set.show_ws && n <= HUGE_LINE {
+                let c = fg.gamma_multiply(0.35);
+                let mut d = 0;
+                for ch in rw.text.chars() {
+                    let w = if ch == '\t' { (d / TAB + 1) * TAB - d } else { 1 };
+                    if d >= rw.d0 + rw.cols {
+                        break;
+                    }
+                    if d >= rw.d0 && (ch == ' ' || ch == '\t') {
+                        let y = rw.y + row_h / 2.0;
+                        if ch == ' ' {
+                            text_painter.circle_filled(pos2(x_at(d) + cw / 2.0, y), 1.2, c);
+                        } else {
+                            let (x0, x1) = (x_at(d) + cw * 0.2, x_at(d + w) - cw * 0.2);
+                            text_painter.hline(x0..=x1, y, Stroke::new(1.0, c));
+                            text_painter.line_segment([pos2(x1 - 3.0, y - 3.0), pos2(x1, y)], Stroke::new(1.0, c));
+                            text_painter.line_segment([pos2(x1 - 3.0, y + 3.0), pos2(x1, y)], Stroke::new(1.0, c));
+                        }
+                    }
+                    d += if ch.is_ascii() { w } else { dwidth(std::iter::once(ch)) };
+                }
+            }
             text_painter.galley(pos2(rw.x, rw.y), rw.galley.clone(), fg);
             // Vague rouge sous les fautes d'orthographe de la rangée.
             let k = self.spell.partition_point(|s| s.1 <= ls);
@@ -1086,11 +1124,24 @@ impl View {
                     let t = crate::doc::normalize_eol(t);
                     // Autant de lignes que de curseurs : une ligne par curseur (comme Sublime/VS Code).
                     let parts: Vec<&str> = t.strip_suffix('\n').unwrap_or(&t).split('\n').collect();
-                    if !buf.extra.is_empty() && parts.len() == buf.extra.len() + 1 {
+                    // Ligne copiée entière : collée au-dessus de la ligne du curseur, pas en son milieu.
+                    if buf.whole_line().is_some() && *LINE_CLIP.lock().unwrap() == t {
+                        buf.paste_line(&t);
+                    } else if !buf.extra.is_empty() && parts.len() == buf.extra.len() + 1 {
                         buf.each_sel(|b, i| b.insert(parts[i]));
                     } else {
                         buf.each_sel(|b, _| b.insert(&t));
                     }
+                    edited = true;
+                }
+                Event::Copy if let Some(t) = buf.whole_line() => {
+                    *LINE_CLIP.lock().unwrap() = t.clone();
+                    ctx.copy_text(t);
+                }
+                Event::Cut if let Some(t) = buf.whole_line() => {
+                    *LINE_CLIP.lock().unwrap() = t.clone();
+                    ctx.copy_text(t);
+                    buf.cut_line();
                     edited = true;
                 }
                 Event::Copy => {
@@ -1348,6 +1399,18 @@ fn segment_job(text: &str, spans: Option<&[Span]>, d0: usize, d1: usize, font: &
     job
 }
 
+/// Dernière ligne copiée entière (sans sélection), pour la recoller au-dessus de la ligne du curseur.
+static LINE_CLIP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Va à l'accolade, crochet ou parenthèse qui correspond à celle du curseur.
+pub fn goto_brace(buf: &mut Buffer) -> bool {
+    let Some((a, b)) = matching_brace(buf, buf.sel.head) else { return false };
+    let to = if buf.sel.head == a || buf.sel.head == a + 1 { b } else { a };
+    buf.extra.clear();
+    buf.sel = Sel::caret(to);
+    true
+}
+
 /// Paire d'accolades autour du curseur ((), [], {}), recherche bornée pour rester instantanée.
 fn matching_brace(buf: &Buffer, p: usize) -> Option<(usize, usize)> {
     const LIMIT: usize = 200_000;
@@ -1536,7 +1599,7 @@ mod input {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
-                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true };
+                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true };
                 let _ = view.show(ui, id, buf, &set);
             });
         };
@@ -1562,7 +1625,7 @@ mod input {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true };
                 let _ = view.show(ui, id, buf, &set);
             });
         };
@@ -1606,7 +1669,7 @@ mod perf {
         let frame = |buf: &mut Buffer, view: &mut View, wrap: bool| {
             let t = std::time::Instant::now();
             let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))), ..Default::default() }, |ui| {
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true };
                 view.show(ui, Id::unique("e"), buf, &set);
             });
             t.elapsed()
