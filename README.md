@@ -53,7 +53,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Change history** in the margin, as in Notepad++: orange for lines changed since the last save, green for lines changed and saved.
 - **Links**: `Ctrl+click` on an address (`https://…`, `www.…`) opens it in your browser; holding `Ctrl` underlines it.
 - **Column editor** (`Alt+C`): insert the same text, or numbers that count up (start, step, leading zeros), at every cursor, or down the column from the caret to the end of the file.
-- **About and help** (`?` menu, `F1`): version, author and license, links to the release notes and to report a problem, a manual update check, a button that copies the version and Windows build for bug reports, and the licenses of every open source component built in.
+- **About and help** (`?` menu, `F1`): version, author and license, links to the release notes and to report a problem, a manual update check, a button that copies the version and Windows build for bug reports, and the licenses of every open source component built in. `?` > Error Log opens the log of errors and crashes, to attach to a bug report.
 - **Small things that save time**:
   - `Ctrl+C` / `Ctrl+X` with nothing selected copy or cut the whole line, and pasting it puts it back above the current line;
   - drag tabs to reorder them;
@@ -166,7 +166,9 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 
 Both links always point to the latest version. The files are not code-signed, so Windows SmartScreen may warn on first launch. Choose "More info", then "Run anyway". Each release lists the SHA-256 of its files, so you can check the download.
 
-Settings, session and unsaved-tab backups are stored in `%APPDATA%\Notefast++`.
+Settings, session and unsaved-tab backups are stored in `%APPDATA%\Notefast++`. To keep them next to the exe instead (on a USB stick, say), create an empty file named `portable.txt` beside `notefast.exe`: everything then goes to a `settings` folder in the same place.
+
+**Moving your settings**: Settings > Export Settings writes the theme, font size, shortcuts, language and other options to a JSON file; Import Settings on the other PC applies them without touching its open tabs or window.
 
 **Updates** (from 0.15.0): at startup the editor asks GitHub for the latest release. When there is a newer one, a button appears in the status bar; one click downloads it, checks its SHA-256, replaces the exe and restarts with your tabs. Settings > "Check for updates at startup" turns this off. It works for the installed and the portable editor; the portable exe must be in a folder you can write to (not `Program Files`).
 

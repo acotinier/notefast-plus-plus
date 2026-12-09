@@ -49,7 +49,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    About, CheckUpdate, Licenses, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -61,7 +61,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -119,6 +119,10 @@ impl Cmd {
             About => t("À propos de Notefast++"),
             CheckUpdate => t("Rechercher une mise à jour"),
             Licenses => t("Licences open source…"),
+            OpenLog => t("Journal des erreurs"),
+            OpenDataDir => t("Ouvrir le dossier des réglages"),
+            ExportSettings => t("Exporter les réglages…"),
+            ImportSettings => t("Importer des réglages…"),
             Print => t("Imprimer…"),
             ExportHtml => t("Exporter en HTML…"),
             ExportPdf => t("Exporter en PDF…"),
@@ -408,9 +412,70 @@ struct SessDoc {
     folds: Vec<(usize, usize)>,
 }
 
+/// Mode portable : un fichier « portable » (ou portable.txt) à côté de l'exe garde les réglages,
+/// la session et le journal dans le dossier « settings » voisin, pas dans %APPDATA%.
+fn portable_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    ["portable", "portable.txt"].iter().any(|f| dir.join(f).is_file()).then(|| dir.join("settings"))
+}
+
 fn data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    base.join("Notefast++")
+    portable_dir().unwrap_or_else(|| std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from).join("Notefast++"))
+}
+
+fn log_path() -> PathBuf {
+    data_dir().join("notefast.log")
+}
+
+/// Ajoute une ligne datée au journal des erreurs (plantages, fichiers illisibles…).
+/// Au-delà de 1 Mo, l'ancien journal devient notefast.log.old.
+fn log(msg: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let p = log_path();
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::rename(&p, p.with_extension("log.old"));
+    }
+    let _ = std::fs::create_dir_all(data_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "[{}] {} {}", local_time(), env!("CARGO_PKG_VERSION"), msg.trim_end());
+    }
+}
+
+/// Le message d'erreur affiché dans la barre d'état, aussi gardé dans le journal.
+fn logged(msg: String) -> String {
+    log(&msg);
+    msg
+}
+
+/// Ce qu'on n'exporte pas : la session (onglets, fenêtre, dossier), propre à chaque poste.
+const SESSION_KEYS: [&str; 8] = ["docs", "active", "recent", "window", "maximized", "folder", "folder_open", "split"];
+
+fn settings_json(cfg: &Config) -> String {
+    let mut v = serde_json::to_value(cfg).unwrap_or_default();
+    if let Some(m) = v.as_object_mut() {
+        m.retain(|k, _| !SESSION_KEYS.contains(&k.as_str()));
+    }
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+/// Les réglages du fichier par-dessus les actuels ; la session ne change pas.
+fn merge_settings(cfg: &Config, text: &str) -> Result<Config, String> {
+    let new: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut v = serde_json::to_value(cfg).map_err(|e| e.to_string())?;
+    let m = v.as_object_mut().ok_or("?")?;
+    let mut n = 0;
+    for (k, val) in new {
+        if !SESSION_KEYS.contains(&k.as_str()) && m.contains_key(&k) {
+            m.insert(k, val);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return Err(t("ce n'est pas un fichier de réglages Notefast++").into());
+    }
+    serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
 fn config_path() -> PathBuf {
@@ -745,6 +810,9 @@ impl App {
         } else if args.is_empty() {
             app.active = active.min(restored.saturating_sub(1));
         }
+        if std::fs::remove_file(data_dir().join("crashed")).is_ok() {
+            app.status = t("Notefast++ s'est arrêté sur une erreur la dernière fois : détails dans ? > Journal des erreurs").into();
+        }
         app
     }
 
@@ -864,7 +932,7 @@ impl App {
             }
             self.status = match d.reload() {
                 Ok(()) => tf!("Rechargé : {} (modifié par un autre programme)", "Reloaded: {} (changed by another program)", d.title()),
-                Err(e) => tf!("Rechargement impossible : {e}", "Could not reload: {e}"),
+                Err(e) => logged(tf!("Rechargement impossible : {e}", "Could not reload: {e}")),
             };
         }
     }
@@ -924,7 +992,7 @@ impl App {
                 }
                 self.add_recent(&p);
             }
-            Err(e) => self.status = tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", p.display()),
+            Err(e) => self.status = logged(tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", p.display())),
         }
     }
 
@@ -971,6 +1039,7 @@ impl App {
                 true
             }
             Err(e) => {
+                log(&format!("{} : {e}", path.display()));
                 ask(t("Erreur d'enregistrement"), &e, MessageButtons::Ok);
                 false
             }
@@ -1990,7 +2059,7 @@ impl App {
                 let n = he.patches.len();
                 he.patches.clear();
                 if let Err(e) = self.docs[i].reload() {
-                    self.status = tf!("Rechargement impossible : {e}", "Could not reload: {e}");
+                    self.status = logged(tf!("Rechargement impossible : {e}", "Could not reload: {e}"));
                 } else {
                     self.status = tf!("{n} octet(s) écrit(s) dans {}", "{n} byte(s) written to {}", path.display());
                 }
@@ -2281,7 +2350,7 @@ impl App {
                         return;
                     }
                     if let Err(e) = self.doc_mut().reload() {
-                        self.status = tf!("Rechargement impossible : {e}", "Could not reload: {e}");
+                        self.status = logged(tf!("Rechargement impossible : {e}", "Could not reload: {e}"));
                     }
                 }
             }
@@ -2422,6 +2491,39 @@ impl App {
             Cmd::MdPreview => self.cfg.md_preview ^= true,
             Cmd::About => self.about = true,
             Cmd::Licenses => self.licenses = Some(licenses_text()),
+            Cmd::OpenLog => {
+                if log_path().is_file() {
+                    self.open_path(&log_path());
+                } else {
+                    self.status = t("Journal vide : aucune erreur enregistrée").into();
+                }
+            }
+            Cmd::OpenDataDir => {
+                let _ = std::fs::create_dir_all(data_dir());
+                let _ = std::process::Command::new("explorer").arg(data_dir()).spawn();
+            }
+            Cmd::ExportSettings => {
+                if let Some(p) = FileDialog::new().set_file_name("notefast-settings.json").add_filter("JSON", &["json"]).save_file() {
+                    self.status = match std::fs::write(&p, settings_json(&self.cfg)) {
+                        Ok(()) => tf!("Réglages exportés : {}", "Settings exported: {}", p.display()),
+                        Err(e) => logged(tf!("Échec de l'écriture : {e}", "Could not write: {e}")),
+                    };
+                }
+            }
+            Cmd::ImportSettings => {
+                if let Some(p) = FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                    match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| merge_settings(&self.cfg, &s)) {
+                        Ok(c) => {
+                            self.cfg = c;
+                            i18n::set(&self.cfg.ui_lang);
+                            set_keymap(&self.cfg.keys);
+                            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.cfg.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+                            self.status = t("Réglages importés").into();
+                        }
+                        Err(e) => self.status = tf!("Import impossible : {e}", "Could not import: {e}"),
+                    }
+                }
+            }
             Cmd::CheckUpdate => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ctx = ctx.clone();
@@ -2845,6 +2947,10 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 });
                 ui.checkbox(&mut self.cfg.hot_exit, t("Mémoriser les documents non enregistrés"))
                     .on_hover_text(t("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage."));
+                ui.separator();
+                item(ui, Cmd::ExportSettings, cmds);
+                item(ui, Cmd::ImportSettings, cmds);
+                item(ui, Cmd::OpenDataDir, cmds);
             });
             ui.menu_button(t("Encodage"), |ui| {
                 let d = &mut self.docs[self.active];
@@ -2887,6 +2993,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                         ui.close();
                     }
                 }
+                item(ui, Cmd::OpenLog, cmds);
                 ui.separator();
                 item(ui, Cmd::Licenses, cmds);
                 item(ui, Cmd::About, cmds);
@@ -3304,7 +3411,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                         let _ = std::process::Command::new("explorer").arg(&dest).spawn();
                         tf!("Exporté : {}", "Exported: {}", dest.display())
                     }
-                    Err(e) => tf!("Échec de l'export PDF : {e}", "PDF export failed: {e}"),
+                    Err(e) => logged(tf!("Échec de l'export PDF : {e}", "PDF export failed: {e}")),
                 };
                 let _ = std::fs::remove_file(&page);
                 let _ = tx.send(msg);
@@ -3318,7 +3425,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 self.status = t("Impression ouverte dans le navigateur").into();
             }
             Ok(()) => self.status = tf!("Exporté : {}", "Exported: {}", dest.display()),
-            Err(e) => self.status = tf!("Échec de l'écriture : {e}", "Could not write: {e}"),
+            Err(e) => self.status = logged(tf!("Échec de l'écriture : {e}", "Could not write: {e}")),
         }
     }
 
@@ -3347,7 +3454,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     std::thread::spawn(move || {
                         let _ = tx.send(match update::install(&r) {
                             Ok(exe) => Update::Installed(exe),
-                            Err(e) => Update::Failed(e),
+                            Err(e) => Update::Failed(logged(e)),
                         });
                         ctx.request_repaint();
                     });
@@ -4294,7 +4401,7 @@ fn debug_info() -> String {
     format!(
         "Notefast++ {} (64-bit, {})\nWindows {} (build {})\nInterface: {}",
         env!("CARGO_PKG_VERSION"),
-        if installed { "installed" } else { "portable" },
+        if installed { "installed" } else if portable_dir().is_some() { "portable mode" } else { "standalone exe" },
         reg("DisplayVersion"),
         reg("CurrentBuild"),
         if i18n::en() { "English" } else { "Français" },
@@ -4353,6 +4460,11 @@ fn main() -> eframe::Result {
         }
         _ => {}
     }
+    // Un plantage laisse sa trace dans le journal, et un mot au prochain lancement.
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("PANIC {info}"));
+        let _ = std::fs::write(data_dir().join("crashed"), "");
+    }));
     update::on_start();
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(Arc::new(egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 }))
@@ -4395,6 +4507,24 @@ mod tests {
         std::fs::write(&page, export::html(include_str!("tree.rs"), "tree.rs", &ss, "Rust", th, false)).unwrap();
         print_pdf(&exe, &page, &out).unwrap();
         assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn settings_export_import() {
+        let mut a = Config { font_size: 18.0, theme: "GitHub".into(), recent: vec![PathBuf::from("a.txt")], ..Default::default() };
+        a.keys.insert("Save".into(), "Ctrl+Shift+S".into());
+        let json = settings_json(&a);
+        assert!(json.contains("font_size") && json.contains("Ctrl+Shift+S"));
+        assert!(!json.contains("recent") && !json.contains("\"docs\""), "{json}");
+        // Sur un autre poste : les réglages arrivent, la session reste celle du poste.
+        let b = Config { recent: vec![PathBuf::from("b.txt")], split: 0.3, ..Default::default() };
+        let c = merge_settings(&b, &json).unwrap();
+        assert_eq!((c.font_size, c.theme.as_str(), c.keys["Save"].as_str()), (18.0, "GitHub", "Ctrl+Shift+S"));
+        assert_eq!((c.recent, c.split), (vec![PathBuf::from("b.txt")], 0.3));
+        // Un fichier partiel ne touche qu'à ce qu'il contient ; un autre JSON est refusé.
+        assert_eq!(merge_settings(&b, r#"{"wrap": true}"#).unwrap().font_size, 14.0);
+        assert!(merge_settings(&b, r#"{"name": "x"}"#).is_err());
+        assert!(merge_settings(&b, "pas du json").is_err());
     }
 
     #[test]
