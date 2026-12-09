@@ -241,6 +241,7 @@ struct Results {
     rx: Option<std::sync::mpsc::Receiver<grep::Msg>>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     scanned: Option<usize>,
+    truncated: bool,
 }
 
 /// Palette : commandes (Ctrl+Maj+P) ou fichiers (Ctrl+P, « :123 » = aller à la ligne).
@@ -742,7 +743,13 @@ impl App {
                 Some(i) => self.active = i,
                 None => return self.status = "Cet onglet a été fermé".into(),
             },
-            Loc::File(p) => self.open_path(&p),
+            Loc::File(p) => {
+                self.open_path(&p);
+                // Échec d'ouverture (fichier supprimé…) : ne pas déplacer le curseur d'un autre onglet.
+                if self.doc().path.as_deref() != Some(std::path::absolute(&p).unwrap_or(p).as_path()) {
+                    return;
+                }
+            }
         }
         let d = self.doc_mut();
         if h.line >= d.buf.rope.len_lines() {
@@ -765,6 +772,7 @@ impl App {
             ui.label(RichText::new(&r.title).strong());
             let found = format!("{} ligne{} dans {} fichier{}", r.hits, if r.hits > 1 { "s" } else { "" }, r.files, if r.files > 1 { "s" } else { "" });
             match r.scanned {
+                Some(_) if r.truncated => ui.label(RichText::new(format!("{found} — résultats tronqués, précisez la recherche")).color(pal.dirty)),
                 Some(n) => ui.label(RichText::new(format!("{found} (sur {n})")).weak()),
                 None => {
                     ui.spinner();
@@ -827,7 +835,7 @@ impl App {
                     r.rows.push(Row::File(p.display().to_string(), hits.len()));
                     r.rows.extend(hits.into_iter().map(|h| Row::Hit(Loc::File(p.clone()), h)));
                 }
-                grep::Msg::Done { files } => r.scanned = Some(files),
+                grep::Msg::Done { files, truncated } => (r.scanned, r.truncated) = (Some(files), truncated),
             }
         }
         if r.scanned.is_some() {

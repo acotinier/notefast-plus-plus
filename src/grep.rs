@@ -17,7 +17,8 @@ pub struct Hit {
 
 pub enum Msg {
     File(PathBuf, Vec<Hit>),
-    Done { files: usize },
+    /// `truncated` : arrêt après `MAX_HITS` lignes (recherche trop large, ex. « e »).
+    Done { files: usize, truncated: bool },
 }
 
 /// Dossiers de dépendances ou de build : énormes et rarement ce qu'on cherche.
@@ -25,6 +26,7 @@ const SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn", "target", "node_modules", ".
 const MAX_FILE: u64 = 64 << 20;
 const MAX_LINE: usize = 400;
 const MAX_HITS_PER_FILE: usize = 10_000;
+const MAX_HITS: usize = 100_000;
 
 /// `*` et `?`, sans tenir compte de la casse.
 pub fn glob_match(pat: &str, name: &str) -> bool {
@@ -114,6 +116,8 @@ pub fn start(dir: PathBuf, filters: String, re: Regex, cancel: Arc<AtomicBool>, 
         let mut files = vec![];
         walk(&dir, &filters, &cancel, &mut files);
         let next = AtomicUsize::new(0);
+        let total = AtomicUsize::new(0);
+        let truncated = AtomicBool::new(false);
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         std::thread::scope(|s| {
             for _ in 0..threads {
@@ -127,6 +131,10 @@ pub fn start(dir: PathBuf, filters: String, re: Regex, cancel: Arc<AtomicBool>, 
                         let Some(text) = read_text(&files[i]) else { continue };
                         let hits = hits_in(&text, &re);
                         if !hits.is_empty() {
+                            if total.fetch_add(hits.len(), Ordering::Relaxed) + hits.len() > MAX_HITS {
+                                truncated.store(true, Ordering::Relaxed);
+                                cancel.store(true, Ordering::Relaxed);
+                            }
                             let _ = tx.send(Msg::File(files[i].clone(), hits));
                             wake();
                         }
@@ -134,7 +142,7 @@ pub fn start(dir: PathBuf, filters: String, re: Regex, cancel: Arc<AtomicBool>, 
                 });
             }
         });
-        let _ = tx.send(Msg::Done { files: files.len() });
+        let _ = tx.send(Msg::Done { files: files.len(), truncated: truncated.into_inner() });
         wake();
     });
     rx
@@ -182,7 +190,7 @@ mod tests {
         let files = loop {
             match rx.recv().unwrap() {
                 Msg::File(p, h) => got.push((p.file_name().unwrap().to_string_lossy().into_owned(), h.iter().map(|h| h.line).collect::<Vec<_>>())),
-                Msg::Done { files } => break files,
+                Msg::Done { files, .. } => break files,
             }
         };
         got.sort();
@@ -204,7 +212,7 @@ mod perf {
         loop {
             match rx.recv().unwrap() {
                 super::Msg::File(_, h) => { files += 1; lines += h.len(); }
-                super::Msg::Done { files: n } => { println!("{n} fichiers parcourus, {lines} lignes dans {files} fichiers, {:?}", t.elapsed()); break; }
+                super::Msg::Done { files: n, .. } => { println!("{n} fichiers parcourus, {lines} lignes dans {files} fichiers, {:?}", t.elapsed()); break; }
             }
         }
     }

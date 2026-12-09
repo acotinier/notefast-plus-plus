@@ -11,7 +11,7 @@ Opens a 250&nbsp;MB file in about a second, stays smooth while you type in it, a
 
 ## Why
 
-Notepad++ is great, but it shows its age: no command palette, limited multi-cursor editing, and it slows down on very large files.
+Notepad++ is great, but it shows its age: no command palette and limited multi-cursor editing.
 Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, encodings, line tools) and adds the modern editing comforts.
 
 ## Features
@@ -31,7 +31,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Single instance**: opening a file from Explorer adds a tab to the running window.
 - **Encodings**: UTF-8, UTF-8 with BOM, UTF-16 LE/BE and ANSI (Windows-1252), detected on load and switchable from the status bar. Line endings (CRLF / LF / CR) are kept on save.
 - **Find and replace**: regex, match case, whole word, "Select all" (one cursor per match), "List all" (matching lines in a panel). Occurrences of the word under the caret are highlighted.
-- **Find in files** (`Ctrl+Shift+F`): searches a whole folder on every CPU core in the background, with file filters such as `*.rs *.toml`. Binary files and folders like `.git`, `target` and `node_modules` are skipped. Click a result to open the file at that line. It searches 26 000 files (590 MB) in under a second.
+- **Find in files** (`Ctrl+Shift+F`): searches a whole folder on every CPU core in the background, with file filters such as `*.rs *.toml`. Binary files and folders like `.git`, `target` and `node_modules` are skipped. Click a result to open the file at that line. It searches 26 000 files (590 MB) in under a second, with the files already in the OS cache.
 - **Bookmarks**: `Ctrl+F2` sets one, `F2` / `Shift+F2` jump between them. They follow the text as you edit.
 - **Editing tools**:
   - automatic bracket and quote pairs;
@@ -113,7 +113,7 @@ Settings, session and unsaved-tab backups are stored in `%APPDATA%\Notefast++`.
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) 1.85 or newer.
+You need [Rust](https://rustup.rs) 1.95 or newer.
 
 ```
 git clone https://github.com/acotinier/notefast-plus-plus
