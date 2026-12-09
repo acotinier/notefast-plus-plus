@@ -33,7 +33,8 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Find and replace**: regex, match case, whole word, "Select all" (one cursor per match), "List all" (matching lines in a panel). Occurrences of the word under the caret are highlighted.
 - **Find in files** (`Ctrl+Shift+F`): searches a whole folder on every CPU core in the background, with file filters such as `*.rs *.toml`. Binary files and folders like `.git`, `target` and `node_modules` are skipped. Click a result to open the file at that line. It searches 26 000 files (590 MB) in under a second, with the files already in the OS cache.
 - **Code folding** by indentation, for every language: click the arrow in the margin, or use `Ctrl+Alt+F` / `Ctrl+Alt+Shift+F` / `Alt+0` / `Alt+Shift+0`. Folding 77 000 blocks in a 50 MB file takes about 1 ms.
-- **Bookmarks**: `Ctrl+F2` sets one, `F2` / `Shift+F2` jump between them. They follow the text as you edit.
+- **Bookmarks**: `Ctrl+F2` sets one, `F2` / `Shift+F2` jump between them. They follow the text as you edit and are saved with the session, like folds.
+- **Split view** (`Ctrl+\`): two tabs side by side. Click a pane or press `F8` to switch.
 - **Editing tools**:
   - automatic bracket and quote pairs;
   - smart Enter between brackets;
@@ -93,6 +94,7 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+F2` / `F2` / `Shift+F2` | Toggle bookmark / next / previous |
 | `Ctrl+Alt+F` / `Ctrl+Alt+Shift+F` | Fold / unfold the current block |
 | `Alt+0` / `Alt+Shift+0` | Fold all / unfold all |
+| `Ctrl+\` / `F8` | Split view on/off / go to the other view |
 | `Ctrl+D` | Duplicate line or selection |
 | `Ctrl+Shift+D` | Add the next occurrence to the selection |
 | `Alt+F3` | Select all occurrences |
@@ -130,7 +132,6 @@ The binary is written to `target/release/notefast.exe`. Run the tests with `carg
 
 These are planned but not done:
 
-- split view;
 - macros;
 - plugins;
 - spell checking;

@@ -2,7 +2,7 @@
 //! Notefast++ : un éditeur de texte inspiré de Notepad++, en Rust.
 //! Texte en rope, rendu virtualisé (seules les lignes visibles sont dessinées), coloration en arrière-plan :
 //! l'éditeur reste fluide sur des fichiers de plusieurs centaines de Mo.
-// ponytail: pas de vue scindée, macros ni plugins ; pliage par indentation seulement.
+// ponytail: pas de macros ni plugins ; pliage par indentation ; vue scindée en deux moitiés fixes.
 
 mod buffer;
 mod doc;
@@ -37,7 +37,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView,
     Palette, GoAnything, Escape,
 }
 
@@ -49,7 +49,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
         v.extend([ToggleWrap, ToggleLineNumbers, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
@@ -109,6 +109,8 @@ impl Cmd {
             Unfold => "Déplier le bloc",
             FoldAll => "Tout plier",
             UnfoldAll => "Tout déplier",
+            Split => "Vue scindée (deux onglets côte à côte)",
+            OtherView => "Aller à l'autre vue",
             Palette => "Palette de commandes…",
             Escape => "Fermer le dialogue",
         }
@@ -147,6 +149,8 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
     (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
     (Modifiers::NONE, Key::F3, Cmd::FindNext),
+    (CTRL, Key::Backslash, Cmd::Split),
+    (Modifiers::NONE, Key::F8, Cmd::OtherView),
     (CTRL, Key::F2, Cmd::ToggleMark),
     (Modifiers::SHIFT, Key::F2, Cmd::PrevMark),
     (Modifiers::NONE, Key::F2, Cmd::NextMark),
@@ -299,6 +303,10 @@ struct App {
     closed: Vec<PathBuf>,
     title: String,
     shown_uid: u64,
+    /// Vue scindée : l'onglet affiché dans le panneau qui n'a pas le focus.
+    other: Option<u64>,
+    /// Le panneau actif est celui de droite.
+    active_right: bool,
     /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
     backed: HashMap<u64, u64>,
     saver: Option<std::thread::JoinHandle<()>>,
@@ -338,14 +346,19 @@ fn comment_prefix(lang: &str) -> Option<&'static str> {
 
 impl App {
     fn new(cc: &eframe::CreationContext, start: single::Start, args: Vec<PathBuf>) -> Self {
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        Self::with_ctx(&cc.egui_ctx, start, args)
+    }
+
+    /// Sans eframe : utilisé aussi par les tests, qui font tourner l'application sans fenêtre.
+    fn with_ctx(ctx: &egui::Context, start: single::Start, args: Vec<PathBuf>) -> Self {
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         // two-face : jeu de syntaxes de `bat` (TOML, TypeScript, PowerShell, INI, Dockerfile…).
         let syntaxes = two_face::syntax::extra_newlines();
         let mut langs: Vec<String> = syntaxes.syntaxes().iter().map(|s| s.name.clone()).collect();
         langs.sort_by_key(|l| l.to_lowercase());
         langs.dedup();
-        theme::install_fonts(&cc.egui_ctx);
+        theme::install_fonts(ctx);
         let mut app = Self {
             docs: vec![],
             active: 0,
@@ -365,6 +378,8 @@ impl App {
             closed: vec![],
             title: String::new(),
             shown_uid: 0,
+            other: None,
+            active_right: false,
             backed: HashMap::new(),
             saver: None,
             session_sig: 0,
@@ -377,7 +392,7 @@ impl App {
         };
         match start {
             single::Start::Primary { _lock, rx, wake } => {
-                *wake.lock().unwrap() = Some(cc.egui_ctx.clone());
+                *wake.lock().unwrap() = Some(ctx.clone());
                 app.ipc = Some(rx);
                 app._lock = Some(_lock);
             }
@@ -971,6 +986,21 @@ impl App {
                 d.view.scroll_to_caret = true;
                 self.focus_editor(ctx);
             }
+            Cmd::Split => {
+                if self.other.take().is_none() {
+                    if self.docs.len() < 2 {
+                        self.new_doc();
+                        self.active = self.docs.len() - 2;
+                    }
+                    self.other = Some(self.docs[(self.active + 1) % self.docs.len()].uid);
+                    self.active_right = false;
+                }
+            }
+            Cmd::OtherView => {
+                if let Some(i) = self.other.and_then(|u| self.docs.iter().position(|d| d.uid == u)) {
+                    self.active = i;
+                }
+            }
             Cmd::ToggleWrap => self.cfg.wrap ^= true,
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
@@ -1207,6 +1237,10 @@ impl App {
                 item(ui, Cmd::Palette, cmds);
             });
             ui.menu_button("Affichage", |ui| {
+                let mut split = self.other.is_some();
+                if ui.checkbox(&mut split, "Vue scindée").on_hover_text(format_shortcut(CTRL, Key::Backslash)).changed() {
+                    cmds.push(Cmd::Split);
+                }
                 ui.checkbox(&mut self.cfg.wrap, "Retour automatique à la ligne");
                 ui.checkbox(&mut self.cfg.line_numbers, "Numéros de ligne");
                 ui.menu_button("Pliage", |ui| {
@@ -1399,18 +1433,52 @@ impl App {
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
-        let theme = self.applied.as_ref().unwrap().0.clone();
-        let d = &mut self.docs[self.active];
-        let id = editor_id(d.uid);
-        // Changement d'onglet (clic, Ctrl+Tab, Ctrl+N…) : on peut taper tout de suite.
-        if std::mem::replace(&mut self.shown_uid, d.uid) != d.uid {
-            ui.memory_mut(|m| m.request_focus(id));
+        let uid = self.docs[self.active].uid;
+        // L'onglet choisi est celui de l'autre panneau (clic dans ce panneau, clic sur son onglet,
+        // F8…) : le focus y passe, et l'onglet précédent reste affiché là où il était.
+        if self.other == Some(uid) {
+            self.other = Some(self.shown_uid).filter(|&u| self.docs.iter().any(|d| d.uid == u) && u != uid);
+            self.active_right ^= true;
         }
+        let other = self.other.and_then(|u| self.docs.iter().position(|d| d.uid == u));
+        if other.is_none() {
+            self.other = None;
+        }
+        // Changement d'onglet (clic, Ctrl+Tab, Ctrl+N…) : on peut taper tout de suite.
+        if std::mem::replace(&mut self.shown_uid, uid) != uid {
+            ui.memory_mut(|m| m.request_focus(editor_id(uid)));
+        }
+        let Some(o) = other else {
+            return self.show_doc(ui, self.active);
+        };
+        let full = ui.available_rect_before_wrap();
+        let mid = (full.center().x).round();
+        let left = Rect::from_min_max(full.min, pos2(mid - 1.0, full.max.y));
+        let right = Rect::from_min_max(pos2(mid + 1.0, full.min.y), full.max);
+        let (a, b) = if self.active_right { (o, self.active) } else { (self.active, o) };
+        for (i, r) in [(a, left), (b, right)] {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.show_doc(ui, i));
+        }
+        let pal = self.pal();
+        ui.painter().vline(mid, full.y_range(), Stroke::new(2.0, pal.border));
+        // Le panneau actif est marqué d'un liseré en haut.
+        let act = if self.active_right { right } else { left };
+        ui.painter().hline(act.x_range(), act.top() + 1.0, Stroke::new(2.0, pal.accent));
+        // Clic dans l'autre panneau : il prend le focus (pris en compte à l'image suivante).
+        if ui.memory(|m| m.has_focus(editor_id(self.docs[o].uid))) {
+            self.active = o;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn show_doc(&mut self, ui: &mut egui::Ui, i: usize) {
+        let theme = self.applied.as_ref().unwrap().0.clone();
+        let d = &mut self.docs[i];
         if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
         let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close };
-        d.view.show(ui, id, &mut d.buf, &set);
+        d.view.show(ui, editor_id(d.uid), &mut d.buf, &set);
     }
 
     fn palette_items(&self) -> Vec<(String, String, PalItem)> {
@@ -1644,6 +1712,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+}
+
+impl App {
+    fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let th = self.themes.get(&self.cfg.theme);
         if !self.applied.as_ref().is_some_and(|a| Arc::ptr_eq(&a.0, &th)) {
@@ -1810,5 +1884,45 @@ mod tests {
                 assert!(!more_specific, "{c2:?} ({m2:?}) doit précéder {c1:?} ({m1:?})");
             }
         }
+    }
+
+    /// Vue scindée dans l'application complète, sans fenêtre : clic dans le panneau de droite,
+    /// frappe, puis F8 pour revenir à gauche.
+    #[test]
+    fn split_view_focus_follows_clicks() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let text = |t: &str| vec![egui::Event::Text(t.into())];
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(&mut app, text("gauche"));
+        let left = app.doc().uid;
+        app.run(&ctx, Cmd::Split);
+        assert_eq!(app.docs.len(), 2);
+        frame(&mut app, vec![]);
+        let p = pos2(750.0, 350.0);
+        let click = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(p), click(true), click(false)]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert!(app.active_right);
+        assert_eq!(app.other, Some(left));
+        frame(&mut app, text("droite"));
+        let by_uid = |app: &App, u: u64| app.docs.iter().find(|d| d.uid == u).unwrap().buf.text();
+        assert_eq!(by_uid(&app, left), "gauche");
+        assert_eq!(app.doc().buf.text(), "droite");
+        app.run(&ctx, Cmd::OtherView);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(&mut app, text("!"));
+        assert_eq!(by_uid(&app, left), "gauche!");
+        assert!(!app.active_right);
+        app.run(&ctx, Cmd::Split);
+        frame(&mut app, vec![]);
+        assert_eq!(app.other, None);
     }
 }
