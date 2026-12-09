@@ -174,6 +174,21 @@ impl Hl {
         self.need_job = Some(s.checkpoints.len() - 1);
     }
 
+    /// Tout ce qui suit la ligne donnée est à recolorer (modifications groupées).
+    pub fn invalidate_from(&mut self, line: usize) {
+        if self.plain {
+            return;
+        }
+        self.cache.retain(|&l, _| l < line);
+        self.stale.clear();
+        self.version += 1;
+        let mut s = self.shared.lock().unwrap();
+        s.version = self.version;
+        s.checkpoints.truncate(line / STEP + 1);
+        self.seen_checkpoints = s.checkpoints.len();
+        self.need_job = Some(s.checkpoints.len() - 1);
+    }
+
     /// À appeler une fois par image : relance le thread si besoin, invalide les lignes approximatives.
     pub fn tick(&mut self, rope: &Rope) {
         if self.plain {

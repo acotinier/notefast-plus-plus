@@ -10,6 +10,7 @@ mod doc;
 mod editor;
 mod highlight;
 mod ops;
+mod single;
 mod theme;
 
 use buffer::Sel;
@@ -250,6 +251,11 @@ struct App {
     last_backup: f64,
     last_disk_check: f64,
     was_focused: bool,
+    /// Fichiers transmis par une autre copie lancée ensuite (double-clic dans l'Explorateur).
+    ipc: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    /// false si une autre copie détient la session : on n'y touche pas (ni restauration, ni écriture).
+    session: bool,
+    _lock: Option<std::fs::File>,
 }
 
 fn editor_id(uid: u64) -> Id {
@@ -276,7 +282,7 @@ fn comment_prefix(lang: &str) -> Option<&'static str> {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext) -> Self {
+    fn new(cc: &eframe::CreationContext, start: single::Start, args: Vec<PathBuf>) -> Self {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         // two-face : jeu de syntaxes de `bat` (TOML, TypeScript, PowerShell, INI, Dockerfile…).
@@ -308,13 +314,26 @@ impl App {
             last_backup: 0.0,
             last_disk_check: 0.0,
             was_focused: true,
+            ipc: None,
+            session: true,
+            _lock: None,
         };
+        match start {
+            single::Start::Primary { _lock, rx, wake } => {
+                *wake.lock().unwrap() = Some(cc.egui_ctx.clone());
+                app.ipc = Some(rx);
+                app._lock = Some(_lock);
+            }
+            _ => app.session = false,
+        }
         let active = app.cfg.active;
-        for sd in std::mem::take(&mut app.cfg.docs) {
-            app.restore_doc(sd);
+        let sess = std::mem::take(&mut app.cfg.docs);
+        if app.session {
+            for sd in sess {
+                app.restore_doc(sd);
+            }
         }
         let restored = app.docs.len();
-        let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
         for p in &args {
             app.open_path(p);
         }
@@ -347,6 +366,9 @@ impl App {
     /// Enregistre la session (onglets, réglages) et les copies de secours des documents non
     /// enregistrés. Écriture dans un thread (la rope se clone en O(1)) ; `wait` à la fermeture.
     fn save_session(&mut self, wait: bool) {
+        if !self.session {
+            return;
+        }
         if let Some(h) = self.saver.take() {
             if wait {
                 let _ = h.join();
@@ -1352,6 +1374,14 @@ impl eframe::App for App {
         for c in keys {
             self.run(&ctx, c);
         }
+        let forwarded: Vec<PathBuf> = self.ipc.as_ref().map(|rx| rx.try_iter().flatten().collect()).unwrap_or_default();
+        if !forwarded.is_empty() {
+            for p in &forwarded {
+                self.open_path(p);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         for p in dropped.iter().filter(|p| p.is_file()) {
             self.open_path(p);
@@ -1403,7 +1433,7 @@ impl eframe::App for App {
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            let ok = self.cfg.hot_exit || (0..self.docs.len()).all(|i| self.confirm_close(i));
+            let ok = (self.cfg.hot_exit && self.session) || (0..self.docs.len()).all(|i| self.confirm_close(i));
             if ok {
                 self.save_session(true);
             } else {
@@ -1456,7 +1486,12 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]).with_drag_and_drop(true).with_title("Notefast++"),
         ..Default::default()
     };
-    eframe::run_native("Notefast++", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let start = single::start(&data_dir(), &args);
+    if matches!(start, single::Start::Forwarded) {
+        return Ok(());
+    }
+    eframe::run_native("Notefast++", opts, Box::new(|cc| Ok(Box::new(App::new(cc, start, args)))))
 }
 
 #[cfg(test)]

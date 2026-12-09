@@ -157,18 +157,24 @@ impl Buffer {
         let pi = all.iter().position(|s| *s == prim).unwrap_or(0);
         self.extra.clear();
         let mark = self.undo.len();
+        // De la dernière à la première : une modification ne déplace que ce qui la suit, donc
+        // les positions des sélections pas encore traitées restent valables.
+        let mut deltas = vec![0isize; all.len()];
         for i in (0..all.len()).rev() {
-            let (len0, start) = (self.len(), all[i].range().0);
+            let len0 = self.len();
             self.sel = all[i];
             f(self, i);
             all[i] = self.sel;
-            let delta = self.len() as isize - len0 as isize;
-            if delta != 0 {
-                let sh = |p: usize| if p > start { p.saturating_add_signed(delta).max(start) } else { p };
-                for s in &mut all[i + 1..] {
-                    *s = Sel { anchor: sh(s.anchor), head: sh(s.head) };
-                }
+            deltas[i] = self.len() as isize - len0 as isize;
+        }
+        // Puis chaque sélection est décalée par les modifications faites avant elle : O(n),
+        // même avec des centaines de milliers de curseurs.
+        let mut shift = 0isize;
+        for (s, d) in all.iter_mut().zip(&deltas) {
+            if shift != 0 {
+                *s = Sel { anchor: s.anchor.saturating_add_signed(shift), head: s.head.saturating_add_signed(shift) };
             }
+            shift += d;
         }
         let typing = self.undo.len() > mark && self.undo[mark..].iter().all(|t| t.typing);
         if self.undo.len() > mark + 1 {

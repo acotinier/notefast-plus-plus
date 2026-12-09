@@ -144,6 +144,18 @@ impl View {
             return;
         }
         let mut recompute_max = false;
+        // Beaucoup de modifications d'un coup (multi-curseur, remplacer tout) : un seul recalcul
+        // global plutôt qu'un décalage par modification (qui serait quadratique).
+        if buf.changes.len() > 64 {
+            let first = buf.changes.iter().map(|c| c.line).min().unwrap_or(0);
+            buf.changes.clear();
+            if let Some(h) = &mut self.hl {
+                h.invalidate_from(first);
+            }
+            self.dlen.clear();
+            self.max_dlen = 0;
+            self.wrap_cols = 0;
+        }
         for ch in buf.changes.drain(..) {
             let old_end = (ch.line + ch.removed + 1).min(self.dlen.len());
             let removed_max = self.dlen[ch.line.min(old_end)..old_end].iter().any(|&w| w as usize == self.max_dlen);
@@ -694,6 +706,10 @@ impl View {
                 Event::Key { key, pressed: true, modifiers: m, .. } => {
                     self.col = None;
                     let global = m.command && matches!(key, Key::A | Key::Z | Key::Y | Key::ArrowUp | Key::ArrowDown);
+                    // Page préc./suiv. : un seul curseur (sinon la vue défilerait une fois par curseur).
+                    if matches!(key, Key::PageUp | Key::PageDown) {
+                        buf.extra.clear();
+                    }
                     let (e, mv) = if global || buf.extra.is_empty() {
                         self.key(buf, key, m, page)
                     } else {
@@ -975,6 +991,39 @@ mod tests {
 }
 
 #[cfg(test)]
+mod input {
+    use super::*;
+
+    /// Rejoue de vrais événements egui (Alt et Maj arrivent aussi comme touches) sans fenêtre.
+    #[test]
+    fn alt_shift_arrows_make_a_column() {
+        let ctx = egui::Context::default();
+        let mut buf = Buffer::new("aa\nbb\ncc\ndd");
+        let mut view = View::new(&buf);
+        let th = syntect::highlighting::Theme::default();
+        let id = Id::unique("input_test");
+        let m = Modifiers { alt: true, shift: true, ..Default::default() };
+        let key = |k: Key, pressed: bool| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: m };
+        let run = |events: Vec<Event>, buf: &mut Buffer, view: &mut View| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                ui.memory_mut(|mm| mm.request_focus(id));
+                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true };
+                view.show(ui, id, buf, &set);
+            });
+        };
+        run(vec![], &mut buf, &mut view);
+        for _ in 0..3 {
+            let ev = vec![key(Key::AltLeft, true), key(Key::ShiftLeft, true), key(Key::ArrowDown, true), key(Key::ArrowDown, false), key(Key::ShiftLeft, false), key(Key::AltLeft, false)];
+            run(ev, &mut buf, &mut view);
+        }
+        assert_eq!(buf.extra.len() + 1, 4);
+        run(vec![Event::Text("x".into())], &mut buf, &mut view);
+        assert_eq!(buf.text(), "xaa\nxbb\nxcc\nxdd");
+    }
+}
+
+#[cfg(test)]
 mod perf {
     use super::*;
 
@@ -1018,5 +1067,13 @@ mod perf {
         buf.insert("x");
         frame(&mut buf, &mut view, true);
         println!("frappe en retour à la ligne: {:?}", t.elapsed());
+        // Multi-curseur : un curseur au début de chaque ligne, puis une frappe.
+        let n = buf.rope.len_lines() - 1;
+        buf.sel = Sel::caret(0);
+        buf.extra = (1..n).map(|l| Sel::caret(buf.line_start(l))).collect();
+        let t = std::time::Instant::now();
+        buf.each_sel(|b, _| b.type_text("x", false));
+        println!("frappe avec {n} curseurs: {:?}", t.elapsed());
+        println!("image suivante: {:?}", frame(&mut buf, &mut view, false));
     }
 }
