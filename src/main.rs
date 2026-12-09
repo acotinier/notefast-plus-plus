@@ -329,11 +329,14 @@ struct Config {
     spell: String,
     /// Chercher une nouvelle version au lancement.
     check_updates: bool,
+    /// Fenêtre à la dernière fermeture : position (bord extérieur) et taille intérieure en points, puis pixels par point.
+    window: Option<[f32; 5]>,
+    maximized: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false }
     }
 }
 
@@ -2733,6 +2736,18 @@ impl App {
 
         let pal = self.pal();
         let bar = |m: egui::Margin| egui::Frame::NONE.fill(pal.panel).inner_margin(m);
+        // Taille et position, retrouvées au prochain lancement (pas celles d'une fenêtre réduite
+        // ou agrandie : on garde la taille « normale » et on note seulement l'agrandissement).
+        let (outer, inner, max, min) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false))
+        });
+        if !min && std::env::var_os("NOTEFAST_SNAPSHOT").is_none() {
+            self.cfg.maximized = max;
+            if let (false, Some(o), Some(r)) = (max, outer, inner) {
+                self.cfg.window = Some([o.min.x, o.min.y, r.width(), r.height(), ctx.pixels_per_point()]);
+            }
+        }
         Panel::top("menu").frame(bar(egui::Margin::symmetric(6, 3))).show_separator_line(false).show(ui, |ui| self.menu_bar(ui, &mut cmds));
         Panel::top("tabs").frame(bar(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.tabs(ui));
         Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 4))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
@@ -2865,14 +2880,32 @@ fn human_size(n: usize) -> String {
     }
 }
 
+/// Le haut de la fenêtre (barre de titre) est-il visible sur l'un des écrans ? En pixels.
+fn on_screen(x: f32, y: f32, w: f32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+    // ponytail: rectangle englobant tous les écrans ; un trou entre deux écrans de tailles
+    // différentes passe pour visible.
+    let m = |i| unsafe { GetSystemMetrics(i) } as f32;
+    let (vx, vy, vw, vh) = (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), m(SM_CXVIRTUALSCREEN), m(SM_CYVIRTUALSCREEN));
+    x + w - 100.0 > vx && x + 100.0 < vx + vw && y >= vy - 10.0 && y + 40.0 < vy + vh
+}
+
 fn main() -> eframe::Result {
     update::on_start();
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_icon(Arc::new(egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 }))
-            .with_inner_size([1100.0, 750.0]).with_drag_and_drop(true).with_title("Notefast++"),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_icon(Arc::new(egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 }))
+        .with_inner_size([1100.0, 750.0])
+        .with_drag_and_drop(true)
+        .with_title("Notefast++");
+    // Fenêtre comme à la dernière fermeture, si elle tombe encore sur un écran branché.
+    let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if let Some([x, y, w, h, _]) = cfg.window.filter(|&[x, y, w, h, ppp]| w >= 300.0 && h >= 200.0 && on_screen(x * ppp, y * ppp, w * ppp)) {
+        viewport = viewport.with_position([x, y]).with_inner_size([w, h]);
+    }
+    if cfg.maximized {
+        viewport = viewport.with_maximized(true);
+    }
+    let opts = eframe::NativeOptions { viewport, ..Default::default() };
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let start = single::start(&data_dir(), &args);
     if matches!(start, single::Start::Forwarded) {
