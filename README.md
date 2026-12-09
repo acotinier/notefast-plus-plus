@@ -48,6 +48,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Compare two files** (`Ctrl+Alt+C`), built in where Notepad++ needs a plugin: the tab is shown next to the previous one, changed lines in amber, added in green, removed in red, with markers along the scrollbar. `F7` / `Shift+F7` move both sides to the next or previous difference; the comparison follows your edits. Scrolling one side scrolls the other to the matching line (the sides are not padded with blank lines).
 - **Function list** (`Ctrl+Shift+O`): a side panel with the functions, types and modules of the file (Rust, Python, JavaScript/TypeScript, Go, C/C++/C#/Java/PHP/Kotlin…, Markdown headings). The one around the caret is highlighted; type to filter, `Enter` jumps.
 - **Customizable shortcuts** (Settings > Keyboard Shortcuts, or the palette): click a shortcut and press the new combination; a combination taken from another command moves to the new one. Changes are saved with the settings.
+- **Spell checking** with the dictionaries that come with Windows (nothing to download): mistakes in plain text, Markdown and LaTeX get a red wavy underline; right-click one for suggestions or to add the word to the dictionary. Settings > Spelling picks the language (the interface language by default) or turns it off. Code is not checked.
 - **Right-click menus**: the editor offers cut, copy, paste, comment, bookmark and fold; a tab offers close others, close to the right, copy path, show in Explorer and move to the other view.
 - **English and French interface**, following the Windows language.
 - **Word wrap**, line numbers, zoom (`Ctrl+wheel`), current-line highlight and bracket matching.
@@ -149,7 +150,6 @@ The binary is written to `target/release/notefast.exe`. Run the tests with `carg
 These are planned but not done:
 
 - plugins;
-- spell checking;
 - printing.
 
 The interface is in English and French. It follows the Windows display language; change it in Settings → Interface Language.

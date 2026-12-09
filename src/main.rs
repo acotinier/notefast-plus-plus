@@ -12,6 +12,7 @@ mod highlight;
 mod i18n;
 mod ops;
 mod single;
+mod spell;
 mod symbols;
 mod theme;
 
@@ -312,11 +313,13 @@ struct Config {
     split: f32,
     /// Raccourcis personnalisés : nom de commande -> « Ctrl+Shift+K » ("" : aucun).
     keys: std::collections::BTreeMap<String, String>,
+    /// Orthographe : "" (langue de l'interface), "off", ou une langue Windows (« fr-FR »).
+    spell: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default() }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new() }
     }
 }
 
@@ -467,6 +470,12 @@ struct App {
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
     complete: Option<Complete>,
+    /// Correcteur de Windows pour la langue choisie (None : dictionnaire absent).
+    speller: Option<(String, Option<spell::Speller>)>,
+    /// Ce que montre la vague rouge : (uid, version, lignes visibles) par document.
+    spell_seen: HashMap<u64, (u64, (usize, usize), String)>,
+    /// Menu contextuel sur une faute : (début, fin, mot, suggestions).
+    spell_menu: Option<(usize, usize, String, Vec<String>)>,
     keys_ui: KeysUi,
     compare: Option<Compare>,
     syms: Syms,
@@ -548,6 +557,9 @@ impl App {
             recording: None,
             macro_steps: vec![],
             complete: None,
+            speller: None,
+            spell_seen: HashMap::new(),
+            spell_menu: None,
             keys_ui: KeysUi::default(),
             compare: None,
             syms: Syms::default(),
@@ -1880,6 +1892,14 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             ui.menu_button(t("Paramètres"), |ui| {
                 ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
                 item(ui, Cmd::KeyBindings, cmds);
+                ui.menu_button(t("Orthographe"), |ui| {
+                    for (code, name) in [("", t("Langue de l'interface")), ("fr-FR", "Français"), ("en-US", "English"), ("en-GB", "English (UK)"), ("off", t("Désactivée"))] {
+                        if ui.radio(self.cfg.spell == code, name).clicked() {
+                            self.cfg.spell = code.into();
+                        }
+                    }
+                    ui.label(RichText::new(t("Texte brut, Markdown, LaTeX… : les dictionnaires de Windows.")).weak().small());
+                });
                 ui.menu_button(t("Langue de l'interface"), |ui| {
                     for (code, name) in [("", t("Automatique")), ("fr", "Français"), ("en", "English")] {
                         if ui.radio(self.cfg.ui_lang == code, name).clicked() {
@@ -2181,9 +2201,35 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         if resp.secondary_clicked() && i != self.active {
             self.active = i;
         }
+        self.check_spelling(i);
+        if resp.secondary_clicked() {
+            let d = &self.docs[i];
+            let h = d.buf.sel.head;
+            self.spell_menu = d.view.spell.iter().find(|s| s.0 <= h && h <= s.1).and_then(|&(a, b)| {
+                let w = d.buf.slice(a, b);
+                let sug = self.speller.as_ref()?.1.as_ref()?.suggest(&w);
+                Some((a, b, w, sug))
+            });
+        }
         let mut cmds = vec![];
+        let mut fix = None;
+        let spell_menu = self.spell_menu.clone();
         resp.context_menu(|ui| {
             ui.set_min_width(220.0);
+            if let Some((a, b, w, sug)) = &spell_menu {
+                if sug.is_empty() {
+                    ui.label(RichText::new(t("Aucune suggestion")).weak());
+                }
+                for s in sug {
+                    if ui.button(RichText::new(s).strong()).clicked() {
+                        fix = Some((*a, *b, Some(s.clone())));
+                    }
+                }
+                if ui.button(tf!("Ajouter « {w} » au dictionnaire", "Add \"{w}\" to Dictionary")).clicked() {
+                    fix = Some((*a, *b, None));
+                }
+                ui.separator();
+            }
             item(ui, Cmd::Undo, &mut cmds);
             item(ui, Cmd::Redo, &mut cmds);
             ui.separator();
@@ -2209,10 +2255,65 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             }
         });
         let ctx = ui.ctx().clone();
+        match fix {
+            Some((a, b, Some(s))) => {
+                let n = s.chars().count();
+                self.docs[i].buf.replace(a, b, &s, Sel::caret(a + n));
+                self.focus_editor(&ctx);
+            }
+            Some((a, b, None)) => {
+                let w = self.docs[i].buf.slice(a, b);
+                if let Some((_, Some(sp))) = &self.speller {
+                    sp.add(&w);
+                }
+                self.spell_seen.clear();
+                self.focus_editor(&ctx);
+            }
+            None => {}
+        }
         for c in cmds {
             self.run(&ctx, c);
             self.focus_editor(&ctx);
         }
+    }
+
+    /// Langue du correcteur : celle choisie, sinon celle de l'interface.
+    fn spell_lang(&self) -> Option<String> {
+        match self.cfg.spell.as_str() {
+            "off" => None,
+            "" => Some(if i18n::en() { "en-US" } else { "fr-FR" }.into()),
+            l => Some(l.into()),
+        }
+    }
+
+    /// Souligne les fautes des lignes affichées, pour les documents en texte (pas le code).
+    fn check_spelling(&mut self, i: usize) {
+        let d = &self.docs[i];
+        let Some(lang) = self.spell_lang().filter(|_| spell::is_prose(&d.lang)) else {
+            if !d.view.spell.is_empty() {
+                self.docs[i].view.spell.clear();
+            }
+            return;
+        };
+        let key = (d.buf.version, d.view.visible, lang.clone());
+        if self.spell_seen.get(&d.uid) == Some(&key) {
+            return;
+        }
+        if self.speller.as_ref().is_none_or(|s| s.0 != lang) {
+            self.speller = Some((lang.clone(), spell::Speller::new(&lang)));
+        }
+        let Some((_, Some(sp))) = &self.speller else {
+            self.status = tf!("Dictionnaire {lang} absent de Windows", "Windows has no {lang} dictionary");
+            self.spell_seen.insert(d.uid, key);
+            return;
+        };
+        let (l0, l1) = d.view.visible;
+        let l1 = l1.min(l0 + 300).min(d.buf.rope.len_lines() - 1);
+        let (a, b) = (d.buf.line_start(l0), d.buf.line_start(l1) + d.buf.rope.line(l1).len_chars());
+        let errs = sp.errors(&d.buf.slice(a, b)).into_iter().map(|(x, y)| (a + x, a + y)).collect();
+        let uid = d.uid;
+        self.docs[i].view.spell = errs;
+        self.spell_seen.insert(uid, key);
     }
 
     fn palette_items(&self) -> Vec<(String, String, PalItem)> {
@@ -2838,6 +2939,30 @@ mod tests {
         assert!(lines(&app, 0).is_empty() && lines(&app, 1).is_empty());
         frame(&mut app, key(Key::C, CTRL_ALT));
         assert!(app.compare.is_none());
+    }
+
+    /// Orthographe : fautes soulignées en texte brut, rien dans du code, rien si désactivée.
+    #[test]
+    fn spelling_underlines_prose_only() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        app.cfg.spell = "en-US".into();
+        let d = app.doc_mut();
+        d.lang = "Plain Text".into();
+        d.buf.set_text("Helo world\nfine line\nan errror", Sel::default());
+        frame(&mut app);
+        assert_eq!(app.doc().view.spell, [(0, 4), (24, 30)]);
+        app.doc_mut().lang = "Rust".into();
+        frame(&mut app);
+        assert!(app.doc().view.spell.is_empty());
+        app.doc_mut().lang = "Plain Text".into();
+        app.cfg.spell = "off".into();
+        frame(&mut app);
+        assert!(app.doc().view.spell.is_empty());
     }
 
     /// Ctrl+Espace : liste des mots du document, flèche bas, Entrée ; puis un mot unique est

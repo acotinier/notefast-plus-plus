@@ -199,6 +199,10 @@ pub struct View {
     /// Comparaison : blocs de lignes `[a, b)` colorés, triés. Un bloc vide (a == b) marque
     /// l'endroit où l'autre document a des lignes en plus.
     pub diff: Vec<(usize, usize, Color32)>,
+    /// Fautes d'orthographe : plages de caractères, triées, soulignées d'une vague rouge.
+    pub spell: Vec<(usize, usize)>,
+    /// Lignes affichées à la dernière image (première, dernière).
+    pub visible: (usize, usize),
 }
 
 pub struct Settings<'a> {
@@ -233,6 +237,8 @@ impl View {
             marks: vec![],
             caret_rect: None,
             diff: vec![],
+            spell: vec![],
+            visible: (0, 0),
             folds: vec![],
             prefix_ok: false,
         }
@@ -591,11 +597,25 @@ impl View {
             }
         }
 
+        self.visible = (rows.first().map_or(0, |r| r.line), rows.last().map_or(0, |r| r.line));
+
         // ---- Souris ----
         let geo = Geo { first, y0, row_h, cw, total, text_rect, wrap: set.wrap };
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
         let gutter_rect = Rect::from_min_max(full.min, pos2(text_rect.left(), text_rect.bottom()));
+        // Clic droit hors de la sélection : le curseur va sous la souris (menu contextuel, orthographe).
+        if let Some(p) = pointer.filter(|_| ui.input(|i| i.pointer.secondary_pressed()))
+            && text_rect.contains(p)
+            && ui.rect_contains_pointer(text_rect)
+        {
+            let pos = self.hit(buf, p, &rows, &geo);
+            let (a, b) = buf.sel.range();
+            if pos < a || pos > b {
+                buf.extra.clear();
+                buf.sel = Sel::caret(pos);
+            }
+        }
         if let Some(p) = pointer.filter(|_| pressed) {
             // rect_contains_pointer tient compte des calques : un clic sur un menu ou une fenêtre
             // posée au-dessus de l'éditeur ne le traverse pas.
@@ -753,6 +773,18 @@ impl View {
                 }
             }
             text_painter.galley(pos2(rw.x, rw.y), rw.galley.clone(), fg);
+            // Vague rouge sous les fautes d'orthographe de la rangée.
+            let k = self.spell.partition_point(|s| s.1 <= ls);
+            for &(a, b) in self.spell[k..].iter().take_while(|s| s.0 < ls + n) {
+                let (da, db) = (dcol_of(&rw.text, a - ls).max(rw.d0), dcol_of(&rw.text, b.min(ls + n) - ls).min(row_end_d));
+                if da >= db {
+                    continue;
+                }
+                let (x0, x1, y) = (x_of(da), x_of(db), rw.y + row_h - 2.0);
+                let step = 2.0;
+                let pts: Vec<Pos2> = (0..=((x1 - x0) / step) as usize).map(|i| pos2(x0 + i as f32 * step, y + if i % 2 == 0 { 0.0 } else { -1.5 })).collect();
+                text_painter.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::from_rgb(235, 80, 80))));
+            }
         }
 
         // Accolade/parenthèse correspondante.
