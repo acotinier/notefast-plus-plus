@@ -12,6 +12,7 @@ mod highlight;
 mod i18n;
 mod ops;
 mod single;
+mod symbols;
 mod theme;
 
 use buffer::Sel;
@@ -39,7 +40,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
 }
@@ -52,7 +53,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols,
             MacroRecord, MacroPlay, MacroPlayToEnd,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -100,6 +101,7 @@ impl Cmd {
             ZoomReset => t("Zoom par défaut"),
             ToggleWrap => t("Retour automatique à la ligne"),
             ToggleLineNumbers => t("Numéros de ligne"),
+            Symbols => t("Liste des fonctions"),
             ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
             SelectNext => t("Ajouter l'occurrence suivante à la sélection"),
             SelectAllOcc => t("Sélectionner toutes les occurrences"),
@@ -135,6 +137,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_SHIFT, Key::S, Cmd::SaveAll),
     (CTRL, Key::S, Cmd::Save),
     (CTRL, Key::N, Cmd::New),
+    (CTRL_SHIFT, Key::O, Cmd::Symbols),
     (CTRL, Key::O, Cmd::Open),
     (CTRL_SHIFT, Key::W, Cmd::CloseAll),
     (CTRL, Key::W, Cmd::Close),
@@ -181,6 +184,15 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::NONE, Key::Escape, Cmd::Escape),
 ];
 
+#[derive(Default)]
+struct Syms {
+    /// (uid, version, langage) du document analysé.
+    key: (u64, u64, String),
+    at: f64,
+    list: Vec<symbols::Sym>,
+    filter: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
@@ -196,11 +208,12 @@ struct Config {
     auto_close: bool,
     /// "fr", "en" ou "" (langue de Windows).
     ui_lang: String,
+    symbols: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new() }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false }
     }
 }
 
@@ -350,6 +363,7 @@ struct App {
     active_right: bool,
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
+    syms: Syms,
     /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
     backed: HashMap<u64, u64>,
     saver: Option<std::thread::JoinHandle<()>>,
@@ -426,6 +440,7 @@ impl App {
             active_right: false,
             recording: None,
             macro_steps: vec![],
+            syms: Syms::default(),
             backed: HashMap::new(),
             saver: None,
             session_sig: 0,
@@ -983,6 +998,75 @@ impl App {
         }
     }
 
+    /// Liste des fonctions du document actif, recalculée quand il change (au plus 2 fois par seconde).
+    fn symbols_ui(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let now = ui.input(|i| i.time);
+        let d = &self.docs[self.active];
+        let key = (d.uid, d.buf.version, d.lang.clone());
+        let s = &mut self.syms;
+        if s.key != key {
+            if s.key.0 != key.0 || s.key.2 != key.2 || now - s.at > 0.5 {
+                // ponytail: copie et balayage du texte entier ; au-delà de 20 Mo on s'abstient.
+                s.list = if d.buf.rope.len_bytes() > 20 << 20 { vec![] } else { symbols::extract(&d.buf.rope.to_string(), &d.lang) };
+                (s.key, s.at) = (key, now);
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        let caret = d.buf.line_of(d.buf.sel.head);
+        let uid = d.uid;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("Liste des fonctions")).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(Button::new("✕").frame(false)).on_hover_text(t("Fermer")).clicked() {
+                    self.cfg.symbols = false;
+                }
+            });
+        });
+        let s = &mut self.syms;
+        let fr = ui.add(egui::TextEdit::singleline(&mut s.filter).id(Id::unique("sym_filter")).hint_text(t("Filtrer")).desired_width(f32::INFINITY));
+        let f = s.filter.to_lowercase();
+        let shown: Vec<&symbols::Sym> = s.list.iter().filter(|y| f.is_empty() || y.name.to_lowercase().contains(&f)).collect();
+        if s.list.is_empty() {
+            let msg = if symbols::supported(&self.docs[self.active].lang) { t("Aucune fonction trouvée") } else { t("Langage non pris en charge") };
+            ui.label(RichText::new(msg).weak());
+        }
+        // Le symbole qui contient le curseur : le dernier qui commence avant lui.
+        let here = shown.iter().rposition(|y| y.line <= caret);
+        let enter = fr.lost_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let mut goto = enter.then(|| shown.first().map(|y| (*y).clone())).flatten();
+        let font = FontId::monospace(13.0);
+        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 4.0;
+        let min_depth = shown.iter().map(|y| y.depth).min().unwrap_or(0);
+        ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_h, shown.len(), |ui, range| {
+            for k in range {
+                let y = shown[k];
+                let mut job = egui::text::LayoutJob::default();
+                let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                let indent = " ".repeat((y.depth - min_depth).min(16) / if y.kind == symbols::Kind::Heading { 1 } else { 2 } * 2);
+                job.append(&format!("{indent}{} ", y.kind.icon()), 0.0, fmt(pal.muted));
+                job.append(&y.name, 0.0, fmt(if Some(k) == here { pal.accent } else { pal.fg }));
+                job.wrap.max_rows = 1;
+                let resp = ui.add(egui::Label::new(job).sense(Sense::click()).truncate().extend());
+                if Some(k) == here {
+                    ui.painter().rect_filled(resp.rect, 2.0, pal.accent.gamma_multiply(0.12));
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(resp.rect, 2.0, pal.fg.gamma_multiply(0.06));
+                }
+                if resp.on_hover_text(tf!("Ligne {}", "Line {}", y.line + 1)).clicked() {
+                    goto = Some(y.clone());
+                }
+            }
+        });
+        if let Some(y) = goto {
+            // Les colonnes de goto_hit sont en octets dans la ligne, comme `col`.
+            let h = grep::Hit { line: y.line, start: y.col, end: y.col + y.name.len(), text: String::new() };
+            self.goto_hit(ui.ctx(), Loc::Doc(uid), &h);
+            self.syms.filter.clear();
+        }
+    }
+
     /// Intègre les résultats arrivés depuis le fil de recherche.
     fn poll_results(&mut self) {
         let r = &mut self.results;
@@ -1146,6 +1230,14 @@ impl App {
             Cmd::ToggleWrap => self.cfg.wrap ^= true,
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
+            Cmd::Symbols => {
+                self.cfg.symbols ^= true;
+                if self.cfg.symbols {
+                    ctx.memory_mut(|m| m.request_focus(Id::unique("sym_filter")));
+                } else {
+                    self.focus_editor(ctx);
+                }
+            }
             Cmd::Palette | Cmd::GoAnything => {
                 self.palette = PaletteUi { open: true, files: cmd == Cmd::GoAnything, focus: true, ..Default::default() };
                 ctx.memory_mut(|m| m.surrender_focus(editor_id(self.doc().uid)));
@@ -1379,6 +1471,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 }
                 ui.checkbox(&mut self.cfg.wrap, t("Retour automatique à la ligne"));
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
+                ui.checkbox(&mut self.cfg.symbols, Cmd::Symbols.label()).on_hover_text(format_shortcut(CTRL_SHIFT, Key::O));
                 ui.menu_button(t("Pliage"), |ui| {
                     for c in [Cmd::Fold, Cmd::Unfold, Cmd::FoldAll, Cmd::UnfoldAll] {
                         item(ui, c, cmds);
@@ -2020,6 +2113,9 @@ impl App {
         if self.results.open {
             Panel::bottom("results").resizable(true).default_size(220.0).min_size(80.0).frame(bar(egui::Margin::symmetric(8, 4))).show(ui, |ui| self.results_ui(ui));
         }
+        if self.cfg.symbols {
+            Panel::right("symbols").resizable(true).default_size(240.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.symbols_ui(ui));
+        }
         CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
         self.windows(&ctx);
 
@@ -2256,6 +2352,34 @@ mod tests {
         app.tab_action(&ctx, 0, TabAct::OtherView); // un seul onglet : un nouveau est créé
         assert_eq!(app.docs.len(), 2);
         assert_eq!(app.other, Some(uids[1]));
+    }
+
+    /// Liste des fonctions : Ctrl+Maj+O, filtre tapé, Entrée saute au premier symbole retenu.
+    #[test]
+    fn symbol_list_filter_and_jump() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let key = |k: Key, m: Modifiers| vec![
+            egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m },
+            egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m },
+        ];
+        frame(&mut app, vec![]);
+        let d = app.doc_mut();
+        d.lang = "Rust".into();
+        d.buf.set_text("fn alpha() {}\n\nstruct Beta;\nfn gamma() {}\n", Sel::default());
+        frame(&mut app, key(Key::O, CTRL_SHIFT));
+        frame(&mut app, vec![]);
+        assert_eq!(app.syms.list.len(), 3);
+        frame(&mut app, vec![egui::Event::Text("gam".into())]);
+        frame(&mut app, key(Key::Enter, Modifiers::NONE));
+        let b = &app.doc().buf;
+        assert_eq!(b.line_of(b.sel.head), 3);
+        assert_eq!(b.selected(), "gamma");
+        assert!(app.syms.filter.is_empty());
     }
 
     /// Vue scindée dans l'application complète, sans fenêtre : clic dans le panneau de droite,

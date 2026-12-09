@@ -194,6 +194,10 @@ const PAIRS: &[(&str, &str)] = &[
     ("Copier le nom du fichier", "Copy File Name"),
     ("Afficher dans l'Explorateur", "Show in Explorer"),
     ("Afficher dans l'autre vue", "Show in Other View"),
+    ("Liste des fonctions", "Function List"),
+    ("Filtrer", "Filter"),
+    ("Aucune fonction trouvée", "No functions found"),
+    ("Langage non pris en charge", "Language not supported"),
     ("Automatique", "Automatic"),
 ];
 
