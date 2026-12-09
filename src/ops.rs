@@ -336,6 +336,25 @@ fn p_is_lower(p: Option<char>) -> bool {
     p.is_some_and(char::is_lowercase)
 }
 
+/// Complétion de mots : les mots du texte qui commencent par `prefix` (casse exacte d'abord,
+/// puis sans tenir compte de la casse), sans doublon ni le préfixe lui-même, triés.
+pub fn completions(text: &str, prefix: &str) -> Vec<String> {
+    let low = prefix.to_lowercase();
+    let mut exact = std::collections::BTreeSet::new();
+    let mut other = std::collections::BTreeSet::new();
+    for w in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if w.len() <= prefix.len() || w.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if w.starts_with(prefix) {
+            exact.insert(w);
+        } else if w.to_lowercase().starts_with(&low) {
+            other.insert(w);
+        }
+    }
+    exact.into_iter().chain(other).take(200).map(String::from).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +431,12 @@ mod tests {
         assert_eq!(replace_all("a.b A.B", &re, "$0", false), ("$0 $0".into(), 2));
         let re = build_regex(r"(\d+)", &SearchOpts { case: true, word: false, regex: true }).unwrap();
         assert_eq!(replace_all("a1 b22", &re, "<$1>", true), ("a<1> b<22>".into(), 2));
+    }
+
+    #[test]
+    fn word_completions() {
+        let text = "let foobar = foo_baz(Foobar, food); foo fo 1foo";
+        assert_eq!(completions(text, "foo"), ["foo_baz", "foobar", "food", "Foobar"]);
+        assert!(completions(text, "zzz").is_empty());
     }
 }

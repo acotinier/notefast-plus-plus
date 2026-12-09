@@ -40,7 +40,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
 }
@@ -53,7 +53,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete,
             MacroRecord, MacroPlay, MacroPlayToEnd,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -102,6 +102,7 @@ impl Cmd {
             ToggleWrap => t("Retour automatique à la ligne"),
             ToggleLineNumbers => t("Numéros de ligne"),
             Symbols => t("Liste des fonctions"),
+            Complete => t("Compléter le mot"),
             ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
             SelectNext => t("Ajouter l'occurrence suivante à la sélection"),
             SelectAllOcc => t("Sélectionner toutes les occurrences"),
@@ -147,6 +148,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::PageDown, Cmd::NextTab),
     (CTRL, Key::PageUp, Cmd::PrevTab),
     (CTRL_SHIFT, Key::P, Cmd::Palette),
+    (CTRL, Key::Space, Cmd::Complete),
     (CTRL, Key::P, Cmd::GoAnything),
     (CTRL, Key::J, Cmd::Lines(ops::LineOp::Join)),
     (Modifiers { alt: true, shift: true, ..Modifiers::COMMAND }, Key::F, Cmd::Unfold),
@@ -183,6 +185,17 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::Num0, Cmd::ZoomReset),
     (Modifiers::NONE, Key::Escape, Cmd::Escape),
 ];
+
+/// Liste de complétion ouverte sous le curseur.
+struct Complete {
+    uid: u64,
+    /// Début du mot complété (indice de caractère).
+    start: usize,
+    /// Mots candidats pour le préfixe de départ ; filtrés au fil de la frappe.
+    words: Vec<String>,
+    shown: Vec<String>,
+    sel: usize,
+}
 
 #[derive(Default)]
 struct Syms {
@@ -365,6 +378,7 @@ struct App {
     active_right: bool,
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
+    complete: Option<Complete>,
     syms: Syms,
     /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
     backed: HashMap<u64, u64>,
@@ -442,6 +456,7 @@ impl App {
             active_right: false,
             recording: None,
             macro_steps: vec![],
+            complete: None,
             syms: Syms::default(),
             backed: HashMap::new(),
             saver: None,
@@ -1000,6 +1015,104 @@ impl App {
         }
     }
 
+    /// Mot à gauche du curseur : (début, texte).
+    fn word_before_caret(&self) -> (usize, String) {
+        let b = &self.doc().buf;
+        let head = b.sel.head;
+        let from = head.saturating_sub(100);
+        let before: Vec<char> = b.rope.slice(from..head).chars().collect();
+        let n = before.iter().rev().take_while(|c| c.is_alphanumeric() || **c == '_').count();
+        (head - n, before[before.len() - n..].iter().collect())
+    }
+
+    /// Ctrl+Espace : complète avec les mots du document (comme Notepad++). Un seul candidat est
+    /// inséré tout de suite ; sinon une liste s'ouvre sous le curseur.
+    fn start_completion(&mut self) {
+        let (start, prefix) = self.word_before_caret();
+        if prefix.is_empty() {
+            return self.complete = None;
+        }
+        let b = &self.doc().buf;
+        // ponytail: 4 Mo de texte autour du curseur au plus, pour rester instantané sur un gros fichier.
+        let n = b.rope.len_chars();
+        let (a, z) = (b.sel.head.saturating_sub(1 << 21), (b.sel.head + (1 << 21)).min(n));
+        let words = ops::completions(&b.rope.slice(a..z).to_string(), &prefix);
+        match words.len() {
+            0 => self.status = t("Aucun mot à compléter").into(),
+            1 => self.accept_completion(start, &words[0]),
+            _ => self.complete = Some(Complete { uid: self.doc().uid, start, shown: words.clone(), words, sel: 0 }),
+        }
+    }
+
+    fn accept_completion(&mut self, start: usize, word: &str) {
+        self.complete = None;
+        let b = &mut self.doc_mut().buf;
+        let end = start + word.chars().count();
+        b.extra.clear();
+        b.replace(start, b.sel.head, word, Sel::caret(end));
+        self.doc_mut().view.scroll_to_caret = true;
+    }
+
+    /// Liste ouverte : suit la frappe, et prend les flèches, Entrée, Tab avant l'éditeur.
+    fn completion_keys(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.complete else { return };
+        let (start, prefix) = self.word_before_caret();
+        if c.uid != self.doc().uid || start != c.start || prefix.is_empty() {
+            return self.complete = None;
+        }
+        let c = self.complete.as_mut().unwrap();
+        let low = prefix.to_lowercase();
+        let shown: Vec<String> = c.words.iter().filter(|w| w.len() > prefix.len() && w.to_lowercase().starts_with(&low)).cloned().collect();
+        if shown != c.shown {
+            (c.shown, c.sel) = (shown, 0);
+        }
+        if c.shown.is_empty() {
+            return self.complete = None;
+        }
+        let n = c.shown.len();
+        let (up, down, ok) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+            )
+        });
+        c.sel = if up { (c.sel + n - 1) % n } else if down { (c.sel + 1) % n } else { c.sel };
+        if ok {
+            let (s, w) = (c.start, c.shown[c.sel].clone());
+            self.accept_completion(s, &w);
+        }
+    }
+
+    fn completion_ui(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.complete else { return };
+        let Some(r) = self.doc().view.caret_rect else { return };
+        let pal = self.pal();
+        let mut pick = None;
+        egui::Area::new(Id::unique("complete")).fixed_pos(r.left_bottom() + vec2(0.0, 2.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
+                ui.set_min_width(160.0);
+                ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for (k, w) in c.shown.iter().enumerate() {
+                        let txt = RichText::new(w).font(FontId::monospace(13.0)).color(if k == c.sel { pal.accent } else { pal.fg });
+                        let resp = ui.add(egui::Button::selectable(k == c.sel, txt).frame_when_inactive(false));
+                        if k == c.sel {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            pick = Some(w.clone());
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(w) = pick {
+            let s = c.start;
+            self.accept_completion(s, &w);
+            self.focus_editor(ctx);
+        }
+    }
+
     /// Liste des fonctions du document actif, recalculée quand il change (au plus 2 fois par seconde).
     fn symbols_ui(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
@@ -1232,6 +1345,7 @@ impl App {
             Cmd::ToggleWrap => self.cfg.wrap ^= true,
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
+            Cmd::Complete => self.start_completion(),
             Cmd::Symbols => {
                 self.cfg.symbols ^= true;
                 if self.cfg.symbols {
@@ -1354,6 +1468,7 @@ impl App {
                 self.focus_editor(ctx);
             }
             Cmd::Escape => {
+                self.complete = None;
                 self.doc_mut().buf.extra.clear();
                 // egui retire le focus sur Échap : on le rend à l'éditeur.
                 self.focus_editor(ctx);
@@ -2077,6 +2192,7 @@ impl App {
 
         // Raccourcis consommés AVANT que l'éditeur ne voie les touches, et exécutés tout de suite
         // pour que le focus (ex. champ Rechercher) change avant que l'éditeur ne lise la frappe.
+        self.completion_keys(&ctx);
         let keys: Vec<Cmd> =
             ctx.input_mut(|i| SHORTCUTS.iter().filter(|&&(m, k, _)| i.consume_key(m, k)).map(|s| s.2).collect());
         let mut cmds = vec![];
@@ -2131,6 +2247,7 @@ impl App {
         }
         CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
         self.windows(&ctx);
+        self.completion_ui(&ctx);
 
         for c in cmds {
             self.run(&ctx, c);
@@ -2365,6 +2482,42 @@ mod tests {
         app.tab_action(&ctx, 0, TabAct::OtherView); // un seul onglet : un nouveau est créé
         assert_eq!(app.docs.len(), 2);
         assert_eq!(app.other, Some(uids[1]));
+    }
+
+    /// Ctrl+Espace : liste des mots du document, flèche bas, Entrée ; puis un mot unique est
+    /// inséré directement, et la frappe filtre la liste.
+    #[test]
+    fn word_completion() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let key = |k: Key, m: Modifiers| vec![
+            egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m },
+            egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m },
+        ];
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("foobar food fo".into())]);
+        frame(&mut app, key(Key::Space, CTRL));
+        frame(&mut app, vec![]);
+        assert_eq!(app.complete.as_ref().unwrap().shown, ["foobar", "food"]);
+        frame(&mut app, key(Key::ArrowDown, Modifiers::NONE));
+        frame(&mut app, key(Key::Enter, Modifiers::NONE));
+        assert_eq!(app.doc().buf.text(), "foobar food food");
+        assert!(app.complete.is_none());
+        frame(&mut app, vec![egui::Event::Text(" foo".into())]);
+        frame(&mut app, key(Key::Space, CTRL));
+        frame(&mut app, vec![egui::Event::Text("b".into())]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.complete.as_ref().unwrap().shown, ["foobar"]);
+        frame(&mut app, key(Key::Tab, Modifiers::NONE));
+        assert_eq!(app.doc().buf.text(), "foobar food food foobar");
+        frame(&mut app, vec![egui::Event::Text(" foob".into())]);
+        frame(&mut app, key(Key::Space, CTRL)); // un seul candidat : inséré tout de suite
+        assert_eq!(app.doc().buf.text(), "foobar food food foobar foobar");
     }
 
     /// Liste des fonctions : Ctrl+Maj+O, filtre tapé, Entrée saute au premier symbole retenu.

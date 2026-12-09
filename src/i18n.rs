@@ -195,6 +195,8 @@ const PAIRS: &[(&str, &str)] = &[
     ("Afficher dans l'Explorateur", "Show in Explorer"),
     ("Afficher dans l'autre vue", "Show in Other View"),
     ("Liste des fonctions", "Function List"),
+    ("Compléter le mot", "Complete Word"),
+    ("Aucun mot à compléter", "No word to complete"),
     ("Filtrer", "Filter"),
     ("Aucune fonction trouvée", "No functions found"),
     ("Langage non pris en charge", "Language not supported"),

@@ -194,6 +194,8 @@ pub struct View {
     folds: Vec<(usize, usize)>,
     /// `wrap_prefix` à jour (retour à la ligne ou pliage actifs).
     prefix_ok: bool,
+    /// Position à l'écran du curseur principal à la dernière image (s'il est visible).
+    pub caret_rect: Option<Rect>,
 }
 
 pub struct Settings<'a> {
@@ -226,6 +228,7 @@ impl View {
             pairs: true,
             col: None,
             marks: vec![],
+            caret_rect: None,
             folds: vec![],
             prefix_ok: false,
         }
@@ -759,6 +762,7 @@ impl View {
                 }
             }
         }
+        self.caret_rect = caret_rect;
         if focused {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(530));
             if let Some(r) = caret_rect {

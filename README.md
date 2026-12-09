@@ -35,7 +35,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Code folding** by indentation, for every language: click the arrow in the margin, or use `Ctrl+Alt+F` / `Ctrl+Alt+Shift+F` / `Alt+0` / `Alt+Shift+0`. Folding 77 000 blocks in a 50 MB file takes about 1 ms.
 - **Bookmarks**: `Ctrl+F2` sets one, `F2` / `Shift+F2` jump between them. They follow the text as you edit and are saved with the session, like folds.
 - **Macros**: `Ctrl+Shift+R` starts and stops recording, `Ctrl+R` plays it back. "Play to end of file" repeats it on every line below. Typing, navigation, clipboard and editing commands are recorded; mouse clicks are not.
-- **Split view** (`Ctrl+\`): two tabs side by side. Click a pane or press `F8` to switch.
+- **Split view** (`Ctrl+\`): two tabs side by side. Drag the divider to resize, double-click it to center. Click a pane or press `F8` to switch.
 - **Editing tools**:
   - automatic bracket and quote pairs;
   - smart Enter between brackets;
@@ -44,6 +44,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - sort lines (A→Z, Z→A, case-insensitive, natural order);
   - remove duplicate or empty lines;
   - join lines, trim spaces, convert tabs ↔ spaces.
+- **Word completion** (`Ctrl+Space`): words from the document that start like the one you are typing; keep typing to narrow the list, `Enter` or `Tab` inserts. A single match is inserted at once.
 - **Function list** (`Ctrl+Shift+O`): a side panel with the functions, types and modules of the file (Rust, Python, JavaScript/TypeScript, Go, C/C++/C#/Java/PHP/Kotlin…, Markdown headings). The one around the caret is highlighted; type to filter, `Enter` jumps.
 - **Right-click menus**: the editor offers cut, copy, paste, comment, bookmark and fold; a tab offers close others, close to the right, copy path, show in Explorer and move to the other view.
 - **English and French interface**, following the Windows language.
@@ -94,6 +95,7 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+Tab`, `Ctrl+PgDn` / `Ctrl+Shift+Tab`, `Ctrl+PgUp` | Next / previous tab |
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+Shift+O` | Function list |
+| `Ctrl+Space` | Complete word |
 | `Ctrl+P` | Go to tab, recent file or `:line` |
 | `Ctrl+G` | Go to line |
 | `Ctrl+F` / `Ctrl+H` | Find / Replace |
