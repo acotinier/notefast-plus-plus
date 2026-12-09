@@ -14,6 +14,7 @@ mod i18n;
 mod ops;
 mod single;
 mod spell;
+mod update;
 mod symbols;
 mod theme;
 
@@ -268,6 +269,14 @@ struct Compare {
     tops: (usize, usize),
 }
 
+enum Update {
+    None,
+    Available(update::Release),
+    Installing(String),
+    Installed(PathBuf),
+    Failed(String),
+}
+
 #[derive(Default)]
 struct KeysUi {
     open: bool,
@@ -318,11 +327,13 @@ struct Config {
     keys: std::collections::BTreeMap<String, String>,
     /// Orthographe : "" (langue de l'interface), "off", ou une langue Windows (« fr-FR »).
     spell: String,
+    /// Chercher une nouvelle version au lancement.
+    check_updates: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new() }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true }
     }
 }
 
@@ -473,6 +484,11 @@ struct App {
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
     complete: Option<Complete>,
+    update: Update,
+    /// Résultats des fils de mise à jour (vérification, installation).
+    update_rx: Option<std::sync::mpsc::Receiver<Update>>,
+    /// Exe à relancer une fois la fenêtre fermée (mise à jour installée).
+    relaunch: Option<PathBuf>,
     /// Correcteur de Windows pour la langue choisie (None : dictionnaire absent).
     speller: Option<(String, Option<spell::Speller>)>,
     /// Ce que montre la vague rouge : (uid, version, lignes visibles) par document.
@@ -530,6 +546,17 @@ impl App {
         let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         i18n::set(&cfg.ui_lang);
         set_keymap(&cfg.keys);
+        let update_rx = (cfg.check_updates && !cfg!(test) && std::env::var_os("NOTEFAST_SNAPSHOT").is_none()).then(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                if let Some(r) = update::check(env!("CARGO_PKG_VERSION")) {
+                    let _ = tx.send(Update::Available(r));
+                    ctx.request_repaint();
+                }
+            });
+            rx
+        });
         // two-face : jeu de syntaxes de `bat` (TOML, TypeScript, PowerShell, INI, Dockerfile…).
         let syntaxes = two_face::syntax::extra_newlines();
         let mut langs: Vec<String> = syntaxes.syntaxes().iter().map(|s| s.name.clone()).collect();
@@ -560,6 +587,9 @@ impl App {
             recording: None,
             macro_steps: vec![],
             complete: None,
+            update: Update::None,
+            update_rx,
+            relaunch: None,
             speller: None,
             spell_seen: HashMap::new(),
             spell_menu: None,
@@ -1899,6 +1929,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             ui.menu_button(t("Paramètres"), |ui| {
                 ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
                 item(ui, Cmd::KeyBindings, cmds);
+                ui.checkbox(&mut self.cfg.check_updates, t("Rechercher les mises à jour au lancement"));
                 ui.menu_button(t("Orthographe"), |ui| {
                     for (code, name) in [("", t("Langue de l'interface")), ("fr-FR", "Français"), ("en-US", "English"), ("en-GB", "English (UK)"), ("off", t("Désactivée"))] {
                         if ui.radio(self.cfg.spell == code, name).clicked() {
@@ -2112,6 +2143,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             if !self.status.is_empty() {
                 ui.label(RichText::new(&self.status).color(pal.accent).size(12.5));
             }
+            self.update_badge(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let d = &mut self.docs[self.active];
                 ui.menu_button(weak(d.lang.clone()), |ui| {
@@ -2314,6 +2346,53 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             }
             Ok(()) => self.status = tf!("Exporté : {}", "Exported: {}", dest.display()),
             Err(e) => self.status = tf!("Échec de l'écriture : {e}", "Could not write: {e}"),
+        }
+    }
+
+    fn update_badge(&mut self, ui: &mut egui::Ui) {
+        if let Some(u) = self.update_rx.as_ref().and_then(|rx| rx.try_iter().last()) {
+            if let Update::Installed(exe) = &u {
+                // Fermeture normale (session enregistrée), puis relance par `frame`.
+                self.relaunch = Some(exe.clone());
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            self.update = u;
+        }
+        let pal = self.pal();
+        let badge = |text: String| RichText::new(text).color(Color32::WHITE).size(12.5).strong();
+        match &self.update {
+            Update::None | Update::Installed(_) => {}
+            Update::Available(r) => {
+                let b = ui.add(Button::new(badge(tf!("Mise à jour {} disponible", "Update to {} available", r.version))).fill(pal.accent).corner_radius(8.0));
+                let b = b.on_hover_text(t("Télécharger, installer et relancer (les onglets sont conservés)"));
+                if b.clicked() {
+                    let (r, (tx, rx), ctx) = (r.clone(), std::sync::mpsc::channel(), ui.ctx().clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(match update::install(&r) {
+                            Ok(exe) => Update::Installed(exe),
+                            Err(e) => Update::Failed(e),
+                        });
+                        ctx.request_repaint();
+                    });
+                    self.update_rx = Some(rx);
+                    self.update = Update::Installing(self.update_version());
+                }
+            }
+            Update::Installing(v) => {
+                ui.spinner();
+                ui.label(RichText::new(tf!("Téléchargement de la version {v}…", "Downloading version {v}…")).color(pal.accent).size(12.5));
+            }
+            Update::Failed(e) => {
+                let l = ui.label(RichText::new(t("Mise à jour impossible")).color(pal.dirty).size(12.5));
+                l.on_hover_text(e.as_str());
+            }
+        }
+    }
+
+    fn update_version(&self) -> String {
+        match &self.update {
+            Update::Available(r) => r.version.clone(),
+            _ => String::new(),
         }
     }
 
@@ -2718,8 +2797,14 @@ impl App {
             let ok = (self.cfg.hot_exit && self.session) || (0..self.docs.len()).all(|i| self.confirm_close(i));
             if ok {
                 self.save_session(true);
+                if let Some(exe) = self.relaunch.take() {
+                    update::relaunch(&exe);
+                }
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                if self.relaunch.take().is_some() {
+                    self.status = t("Mise à jour installée : elle prendra effet au prochain lancement").into();
+                }
             }
         }
     }
@@ -2781,6 +2866,7 @@ fn human_size(n: usize) -> String {
 }
 
 fn main() -> eframe::Result {
+    update::on_start();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(Arc::new(egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 }))

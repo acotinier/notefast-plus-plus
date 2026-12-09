@@ -20,7 +20,7 @@ syntect = { version = "5.3", default-features = false, features = ["default-onig
 # Seul `\n` est un saut de ligne (le texte est normalisé au chargement), comme dans Notepad++.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 similar = "3.2.1"
-windows = { version = "0.62", features = ["Win32_Globalization", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Win32_Globalization", "Win32_System_Com", "Win32_Security_Cryptography", "Win32_System_Threading"] }
 
 [profile.release]
 opt-level = 3
