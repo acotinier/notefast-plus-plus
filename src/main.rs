@@ -7,6 +7,7 @@
 mod buffer;
 mod doc;
 mod editor;
+mod grep;
 mod highlight;
 mod ops;
 mod single;
@@ -30,7 +31,7 @@ use syntect::parsing::SyntaxSet;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
     New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab,
-    Find, Replace, FindNext, FindPrev, GoTo, Undo, Redo, SelectAll,
+    Find, Replace, FindInFiles, FindNext, FindPrev, GoTo, Undo, Redo, SelectAll,
     Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower, TitleCase, InvertCase, TrimTrailing,
     Lines(ops::LineOp),
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
@@ -43,7 +44,7 @@ impl Cmd {
     fn all() -> Vec<Cmd> {
         use Cmd::*;
         let mut v = vec![
-            New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindNext,
+            New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
         ];
@@ -68,6 +69,7 @@ impl Cmd {
             PrevTab => "Onglet précédent",
             Find => "Rechercher…",
             Replace => "Remplacer…",
+            FindInFiles => "Rechercher dans les fichiers…",
             FindNext => "Rechercher le suivant",
             FindPrev => "Rechercher le précédent",
             GoTo => "Aller à la ligne…",
@@ -124,6 +126,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_SHIFT, Key::P, Cmd::Palette),
     (CTRL, Key::P, Cmd::GoAnything),
     (CTRL, Key::J, Cmd::Lines(ops::LineOp::Join)),
+    (CTRL_SHIFT, Key::F, Cmd::FindInFiles),
     (CTRL, Key::F, Cmd::Find),
     (CTRL, Key::H, Cmd::Replace),
     (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
@@ -200,6 +203,35 @@ struct Find {
     case: bool,
     word: bool,
     regex: bool,
+    /// Onglet « Dans les fichiers ».
+    files: bool,
+    dir: String,
+    filters: String,
+}
+
+/// Où mène un résultat : un onglet ouvert (même sans nom) ou un fichier sur disque.
+#[derive(Clone)]
+enum Loc {
+    Doc(u64),
+    File(PathBuf),
+}
+
+enum Row {
+    File(String, usize),
+    Hit(Loc, grep::Hit),
+}
+
+/// Panneau des résultats (« Tout lister » et recherche dans les fichiers).
+#[derive(Default)]
+struct Results {
+    open: bool,
+    title: String,
+    rows: Vec<Row>,
+    hits: usize,
+    files: usize,
+    rx: Option<std::sync::mpsc::Receiver<grep::Msg>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    scanned: Option<usize>,
 }
 
 /// Palette : commandes (Ctrl+Maj+P) ou fichiers (Ctrl+P, « :123 » = aller à la ligne).
@@ -223,7 +255,7 @@ enum PalItem {
 }
 
 #[derive(Clone, Copy)]
-enum FindAct { Next, Prev, Count, SelectAll, Replace, ReplaceAll, ReplaceAllDocs }
+enum FindAct { Next, Prev, Count, SelectAll, ListAll, InFiles, Replace, ReplaceAll, ReplaceAllDocs }
 
 struct App {
     docs: Vec<Document>,
@@ -237,6 +269,7 @@ struct App {
     applied: Option<(Arc<Theme>, theme::Palette)>,
     langs: Vec<String>,
     find: Find,
+    results: Results,
     palette: PaletteUi,
     goto: Option<String>,
     status: String,
@@ -303,6 +336,7 @@ impl App {
             applied: None,
             langs,
             find: Find::default(),
+            results: Results::default(),
             palette: PaletteUi::default(),
             goto: None,
             status: String::new(),
@@ -634,6 +668,30 @@ impl App {
                 self.status = format!("{n} occurrence(s) sélectionnée(s)");
                 self.focus_editor(ctx);
             }
+            FindAct::ListAll => {
+                let hits = grep::hits_in(&d.search_text(), &re);
+                let (uid, name) = (d.uid, d.title());
+                let what = self.find.what.clone();
+                self.new_results(format!("« {what} » dans {name}"));
+                let r = &mut self.results;
+                r.files = usize::from(!hits.is_empty());
+                r.hits = hits.len();
+                r.rows.push(Row::File(name, hits.len()));
+                r.rows.extend(hits.into_iter().map(|h| Row::Hit(Loc::Doc(uid), h)));
+                r.scanned = Some(1);
+            }
+            FindAct::InFiles => {
+                let dir = PathBuf::from(self.find.dir.trim());
+                if !dir.is_dir() {
+                    self.status = format!("Dossier introuvable : {}", dir.display());
+                    return;
+                }
+                self.new_results(format!("« {} » dans {}", self.find.what, dir.display()));
+                let wake = ctx.clone();
+                let cancel = self.results.cancel.clone();
+                self.results.rx = Some(grep::start(dir, self.find.filters.clone(), re, cancel, move || wake.request_repaint()));
+                self.find.open = false;
+            }
             FindAct::Replace => {
                 // Remplace l'occurrence sélectionnée (si c'en est une), puis passe à la suivante.
                 let (a, b) = d.buf.sel.range();
@@ -662,8 +720,115 @@ impl App {
         }
     }
 
+    /// Vide le panneau des résultats (et arrête une recherche en cours).
+    fn new_results(&mut self, title: String) {
+        self.results.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.results = Results { open: true, title, ..Default::default() };
+    }
+
+    /// Ouvre un résultat : l'onglet ou le fichier, occurrence sélectionnée.
+    fn goto_hit(&mut self, ctx: &egui::Context, loc: Loc, h: &grep::Hit) {
+        match loc {
+            Loc::Doc(uid) => match self.docs.iter().position(|d| d.uid == uid) {
+                Some(i) => self.active = i,
+                None => return self.status = "Cet onglet a été fermé".into(),
+            },
+            Loc::File(p) => self.open_path(&p),
+        }
+        let d = self.doc_mut();
+        if h.line >= d.buf.rope.len_lines() {
+            return;
+        }
+        let text = d.buf.line_text(h.line);
+        let col = |b: usize| if text.is_char_boundary(b.min(text.len())) { text[..b.min(text.len())].chars().count() } else { 0 };
+        let ls = d.buf.line_start(h.line);
+        d.buf.extra.clear();
+        d.buf.sel = Sel { anchor: ls + col(h.start), head: ls + col(h.end) };
+        d.view.scroll_to_caret = true;
+        self.focus_editor(ctx);
+    }
+
+    fn results_ui(&mut self, ui: &mut egui::Ui) {
+        let mut goto = None;
+        let pal = self.pal();
+        let r = &mut self.results;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&r.title).strong());
+            let found = format!("{} ligne{} dans {} fichier{}", r.hits, if r.hits > 1 { "s" } else { "" }, r.files, if r.files > 1 { "s" } else { "" });
+            match r.scanned {
+                Some(n) => ui.label(RichText::new(format!("{found} (sur {n})")).weak()),
+                None => {
+                    ui.spinner();
+                    ui.label(RichText::new(found).weak())
+                }
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(Button::new("✕").frame(false)).on_hover_text("Fermer les résultats").clicked() {
+                    r.open = false;
+                    r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if r.scanned.is_none() && ui.button("Arrêter").clicked() {
+                    r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        });
+        let font = FontId::monospace(13.0);
+        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
+        ScrollArea::both().auto_shrink(false).show_rows(ui, row_h, r.rows.len(), |ui, range| {
+            for row in &r.rows[range] {
+                match row {
+                    Row::File(name, n) => {
+                        ui.label(RichText::new(format!("{name}  ({n})")).font(font.clone()).color(pal.accent));
+                    }
+                    Row::Hit(loc, h) => {
+                        let mut job = egui::text::LayoutJob::default();
+                        let fmt = |c: Color32, bg: Color32| egui::TextFormat { font_id: font.clone(), color: c, background: bg, ..Default::default() };
+                        job.append(&format!("{:>7}  ", h.line + 1), 0.0, fmt(pal.muted, Color32::TRANSPARENT));
+                        let t = h.text.replace('\t', " ");
+                        job.append(&t[..h.start], 0.0, fmt(pal.fg, Color32::TRANSPARENT));
+                        job.append(&t[h.start..h.end], 0.0, fmt(pal.fg, pal.accent.gamma_multiply(0.45)));
+                        job.append(&t[h.end..], 0.0, fmt(pal.fg, Color32::TRANSPARENT));
+                        job.wrap.max_rows = 1;
+                        let resp = ui.add(egui::Label::new(job).sense(Sense::click()).extend());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(resp.rect, 0.0, pal.fg.gamma_multiply(0.06));
+                        }
+                        if resp.clicked() {
+                            goto = Some((loc.clone(), h.clone()));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some((loc, h)) = goto {
+            self.goto_hit(ui.ctx(), loc, &h);
+        }
+    }
+
+    /// Intègre les résultats arrivés depuis le fil de recherche.
+    fn poll_results(&mut self) {
+        let r = &mut self.results;
+        let Some(rx) = &r.rx else { return };
+        let msgs: Vec<grep::Msg> = rx.try_iter().collect();
+        for msg in msgs {
+            match msg {
+                grep::Msg::File(p, hits) => {
+                    r.files += 1;
+                    r.hits += hits.len();
+                    r.rows.push(Row::File(p.display().to_string(), hits.len()));
+                    r.rows.extend(hits.into_iter().map(|h| Row::Hit(Loc::File(p.clone()), h)));
+                }
+                grep::Msg::Done { files } => r.scanned = Some(files),
+            }
+        }
+        if r.scanned.is_some() {
+            r.rx = None;
+        }
+    }
+
     fn open_find(&mut self, ctx: &egui::Context, replace: bool) {
         self.find.open = true;
+        self.find.files = false;
         self.find.replace = replace;
         self.find.focus = true;
         // L'éditeur lâche le focus dès cette image, sinon il avale la 1re frappe.
@@ -731,6 +896,14 @@ impl App {
                     }
                 }
                 self.open_find(ctx, cmd == Cmd::Replace);
+            }
+            Cmd::FindInFiles => {
+                self.run(ctx, Cmd::Find);
+                self.find.files = true;
+                if self.find.dir.is_empty() {
+                    let dir = self.doc().path.as_ref().and_then(|p| p.parent()).map(Path::to_owned).or_else(|| std::env::current_dir().ok());
+                    self.find.dir = dir.map(|d| d.display().to_string()).unwrap_or_default();
+                }
             }
             Cmd::FindNext => self.find_act(ctx, FindAct::Next),
             Cmd::FindPrev => self.find_act(ctx, FindAct::Prev),
@@ -946,6 +1119,7 @@ impl App {
             ui.menu_button("Recherche", |ui| {
                 item(ui, Cmd::Find, cmds);
                 item(ui, Cmd::Replace, cmds);
+                item(ui, Cmd::FindInFiles, cmds);
                 item(ui, Cmd::FindNext, cmds);
                 item(ui, Cmd::FindPrev, cmds);
                 item(ui, Cmd::GoTo, cmds);
@@ -1261,12 +1435,19 @@ impl App {
         self.palette_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
-        let title = if self.find.replace { "Remplacer" } else { "Rechercher" };
+        let title = if self.find.files { "Rechercher dans les fichiers" } else if self.find.replace { "Remplacer" } else { "Rechercher" };
         egui::Window::new(title).id(Id::unique("find")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             let f = &mut self.find;
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut f.replace, false, "Rechercher");
-                ui.selectable_value(&mut f.replace, true, "Remplacer");
+                if ui.selectable_label(!f.replace && !f.files, "Rechercher").clicked() {
+                    (f.replace, f.files) = (false, false);
+                }
+                if ui.selectable_label(f.replace && !f.files, "Remplacer").clicked() {
+                    (f.replace, f.files) = (true, false);
+                }
+                if ui.selectable_label(f.files, "Dans les fichiers").clicked() {
+                    f.files = true;
+                }
             });
             egui::Grid::new("find_grid").num_columns(2).show(ui, |ui| {
                 ui.label("Rechercher :");
@@ -1276,11 +1457,25 @@ impl App {
                     r.request_focus();
                 }
                 if enter && (r.has_focus() || r.lost_focus()) {
-                    act = Some(if ui.input(|i| i.modifiers.shift) { FindAct::Prev } else { FindAct::Next });
+                    act = Some(if f.files { FindAct::InFiles } else if ui.input(|i| i.modifiers.shift) { FindAct::Prev } else { FindAct::Next });
                     r.request_focus(); // Entrée suivante = occurrence suivante
                 }
                 ui.end_row();
-                if f.replace {
+                if f.files {
+                    ui.label("Dossier :");
+                    ui.horizontal(|ui| {
+                        ui.add(TextEdit::singleline(&mut f.dir).desired_width(228.0));
+                        if ui.button("…").on_hover_text("Choisir un dossier").clicked()
+                            && let Some(d) = FileDialog::new().set_directory(&f.dir).pick_folder()
+                        {
+                            f.dir = d.display().to_string();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Fichiers :");
+                    ui.add(TextEdit::singleline(&mut f.filters).hint_text("tous   (ex. *.rs *.toml)").desired_width(260.0));
+                    ui.end_row();
+                } else if f.replace {
                     ui.label("Remplacer par :");
                     ui.add(TextEdit::singleline(&mut f.with).desired_width(260.0));
                     ui.end_row();
@@ -1291,7 +1486,14 @@ impl App {
                 ui.checkbox(&mut f.word, "Mot entier");
                 ui.checkbox(&mut f.regex, "Expression régulière");
             });
-            ui.horizontal(|ui| {
+            if f.files {
+                ui.horizontal(|ui| {
+                    if ui.button("Tout rechercher").clicked() {
+                        act = Some(FindAct::InFiles);
+                    }
+                    ui.label(RichText::new(".git, target, node_modules… sont ignorés").weak());
+                });
+            } else { ui.horizontal(|ui| {
                 if ui.button("◀ Précédent").clicked() {
                     act = Some(FindAct::Prev);
                 }
@@ -1304,8 +1506,11 @@ impl App {
                 if ui.button("Tout sélectionner").on_hover_text("Un curseur par occurrence (multi-curseur)").clicked() {
                     act = Some(FindAct::SelectAll);
                 }
-            });
-            if f.replace {
+                if ui.button("Tout lister").on_hover_text("Lignes trouvées dans un panneau en bas").clicked() {
+                    act = Some(FindAct::ListAll);
+                }
+            }); }
+            if f.replace && !f.files {
                 ui.horizontal(|ui| {
                     if ui.button("Remplacer").clicked() {
                         act = Some(FindAct::Replace);
@@ -1395,6 +1600,10 @@ impl eframe::App for App {
         Panel::top("menu").frame(bar(egui::Margin::symmetric(6, 3))).show_separator_line(false).show(ui, |ui| self.menu_bar(ui, &mut cmds));
         Panel::top("tabs").frame(bar(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.tabs(ui));
         Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 4))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
+        self.poll_results();
+        if self.results.open {
+            Panel::bottom("results").resizable(true).default_size(220.0).min_size(80.0).frame(bar(egui::Margin::symmetric(8, 4))).show(ui, |ui| self.results_ui(ui));
+        }
         CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
         self.windows(&ctx);
 
