@@ -68,6 +68,10 @@ fn indent_of(rope: &ropey::Rope, l: usize) -> Option<usize> {
 
 /// Dernière ligne du bloc qui commence à `l` : les lignes suivantes plus indentées (les lignes
 /// vides au milieu comptent, celles de la fin non). None si la ligne n'ouvre pas de bloc.
+pub fn block_end(rope: &ropey::Rope, l: usize) -> Option<usize> {
+    fold_end(rope, l)
+}
+
 fn fold_end(rope: &ropey::Rope, l: usize) -> Option<usize> {
     let base = indent_of(rope, l)?;
     let mut end = None;

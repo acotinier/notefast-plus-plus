@@ -1607,6 +1607,7 @@ version = "0.18.0"
 dependencies = [
  "eframe",
  "encoding_rs",
+ "png",
  "regex",
  "rfd",
  "ropey",

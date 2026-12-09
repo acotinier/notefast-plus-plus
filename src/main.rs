@@ -19,6 +19,7 @@ mod update;
 mod symbols;
 mod theme;
 mod tree;
+mod shot;
 
 use buffer::Sel;
 use i18n::t;
@@ -48,7 +49,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    CodeShot, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -60,7 +61,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
-            MacroRecord, MacroPlay, MacroPlayToEnd, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -142,6 +143,7 @@ impl Cmd {
             GotoBrace => t("Aller à l'accolade correspondante"),
             ColumnEditor => t("Édition en colonne…"),
             OpenFolder => t("Ouvrir un dossier…"),
+            CodeShot => t("Capture de code…"),
             ToggleFolder => t("Panneau dossier"),
             InsertDate => t("Insérer la date et l'heure"),
             FullScreen => t("Plein écran"),
@@ -262,6 +264,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::G, Cmd::GoTo),
     (CTRL, Key::B, Cmd::GotoBrace),
     (CTRL_SHIFT, Key::E, Cmd::ToggleFolder),
+    (CTRL_SHIFT, Key::K, Cmd::CodeShot),
     (Modifiers::ALT, Key::C, Cmd::ColumnEditor),
     (Modifiers::NONE, Key::F5, Cmd::InsertDate),
     (Modifiers::NONE, Key::F11, Cmd::FullScreen),
@@ -521,6 +524,8 @@ struct App {
     goto: Option<String>,
     column: Option<ColumnUi>,
     tree: tree::Tree,
+    shot: Option<shot::Shot>,
+    shot_open: bool,
     status: String,
     /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
     status_seen: (String, f64),
@@ -638,6 +643,8 @@ impl App {
             goto: None,
             column: None,
             tree: tree::Tree::default(),
+            shot: None,
+            shot_open: false,
             status: String::new(),
             status_seen: (String::new(), 0.0),
             closed: vec![],
@@ -1537,6 +1544,168 @@ impl App {
     }
 
     /// Liste des fonctions du document actif, recalculée quand il change (au plus 2 fois par seconde).
+/// Capture de code : aperçu à gauche, réglages à droite, export en bas des réglages.
+    fn shot_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut sh) = self.shot.take() else { return };
+        let ss = self.syntaxes.clone();
+        let th = self.themes.get(&sh.theme);
+        if sh.pending.is_some() {
+            if let Some((img, copy, path)) = sh.capture_step(ctx, &ss, &th) {
+                let [w, h] = img.resolution();
+                let mut msg = vec![];
+                if copy {
+                    ctx.copy_image(img.clone());
+                    msg.push(tf!("image copiée ({w} × {h})", "image copied ({w} × {h})"));
+                }
+                if let Some(p) = path {
+                    msg.push(match shot::save_png(&img, &p) {
+                        Ok(()) => tf!("enregistrée : {}", "saved: {}", p.display()),
+                        Err(e) => tf!("erreur d'enregistrement : {e}", "could not save: {e}"),
+                    });
+                }
+                self.status = msg.join(" · ");
+            }
+        }
+        if !self.shot_open {
+            self.shot = sh.pending.is_some().then_some(sh);
+            return;
+        }
+        let pal = self.pal();
+        let mut open = true;
+        let (mut copy, mut save) = (false, false);
+        let langs = &self.langs;
+        let status = self.status.clone();
+        let view = ctx.content_rect();
+        let wsize = [1040.0f32.min(view.width() - 40.0), 640.0f32.min(view.height() - 110.0)];
+        egui::Window::new(t("Capture de code")).open(&mut open).collapsible(false).resizable(true).default_size(wsize).show(ctx, |ui| {
+            dialog_look(ui, &pal);
+            let avail = ui.available_size();
+            ui.horizontal_top(|ui| {
+                // Aperçu, sur un damier pour voir la transparence.
+                let (rect, _) = ui.allocate_exact_size(vec2((avail.x - 300.0).max(300.0), avail.y.max(420.0)), Sense::hover());
+                let p = ui.painter_at(rect);
+                let k = 10.0;
+                for (i, y) in (0..(rect.height() / k).ceil() as usize).map(|i| (i, rect.top() + i as f32 * k)) {
+                    for (j, x) in (0..(rect.width() / k).ceil() as usize).map(|j| (j, rect.left() + j as f32 * k)) {
+                        let c = if (i + j) % 2 == 0 { Color32::from_gray(60) } else { Color32::from_gray(80) };
+                        p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(k, k)), 0.0, c);
+                    }
+                }
+                let size = sh.size(ctx, &ss, &th);
+                let s = (rect.width() / size.x).min(rect.height() / size.y).min(1.0) * 0.96;
+                sh.paint(&p, &ss, &th, rect.center() - size * s / 2.0, s, None);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.set_width(280.0);
+                    ScrollArea::vertical().max_height(avail.y.max(420.0)).show(ui, |ui| {
+                        let label = |ui: &mut egui::Ui, s: &str| ui.label(RichText::new(s).color(pal.muted).small());
+                        label(ui, t("Thème"));
+                        egui::ComboBox::from_id_salt("shot_theme").width(260.0).selected_text(&sh.theme).show_ui(ui, |ui| {
+                            for (n, _) in theme::THEMES {
+                                ui.selectable_value(&mut sh.theme, n.to_string(), *n);
+                            }
+                        });
+                        label(ui, t("Langage"));
+                        egui::ComboBox::from_id_salt("shot_lang").width(260.0).selected_text(&sh.lang).show_ui(ui, |ui| {
+                            for l in langs {
+                                ui.selectable_value(&mut sh.lang, l.clone(), l.as_str());
+                            }
+                        });
+                        label(ui, t("Fond"));
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, (name, a, b)) in shot::BACKGROUNDS.iter().enumerate() {
+                                let (r, resp) = ui.allocate_exact_size(vec2(44.0, 28.0), Sense::click());
+                                let p = ui.painter();
+                                match i {
+                                    shot::TRANSPARENT => {
+                                        p.rect_filled(r, 6.0, Color32::from_gray(200));
+                                        p.rect_filled(Rect::from_min_max(r.min, r.center()), 0.0, Color32::from_gray(140));
+                                        p.rect_filled(Rect::from_min_max(r.center(), r.max), 0.0, Color32::from_gray(140));
+                                    }
+                                    shot::CUSTOM => {
+                                        p.rect_filled(Rect::from_min_max(r.min, pos2(r.center().x, r.max.y)), 0.0, sh.custom[0]);
+                                        p.rect_filled(Rect::from_min_max(pos2(r.center().x, r.min.y), r.max), 0.0, sh.custom[1]);
+                                    }
+                                    _ => {
+                                        p.rect_filled(Rect::from_min_max(r.min, pos2(r.center().x, r.max.y)), 0.0, Color32::from_rgb(a[0], a[1], a[2]));
+                                        p.rect_filled(Rect::from_min_max(pos2(r.center().x, r.min.y), r.max), 0.0, Color32::from_rgb(b[0], b[1], b[2]));
+                                    }
+                                }
+                                let on = sh.bg == i;
+                                p.rect_stroke(r, 6.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.border }), egui::StrokeKind::Outside);
+                                if resp.on_hover_text(t(name)).clicked() {
+                                    sh.bg = i;
+                                }
+                            }
+                        });
+                        if sh.bg == shot::CUSTOM {
+                            ui.horizontal(|ui| {
+                                egui::color_picker::color_edit_button_srgba(ui, &mut sh.custom[0], egui::color_picker::Alpha::Opaque);
+                                egui::color_picker::color_edit_button_srgba(ui, &mut sh.custom[1], egui::color_picker::Alpha::Opaque);
+                                label(ui, t("début → fin du dégradé"));
+                            });
+                        }
+                        ui.add_space(4.0);
+                        ui.add(egui::Slider::new(&mut sh.padding, 0.0..=160.0).text(t("Marge")).suffix(" pt"));
+                        ui.add(egui::Slider::new(&mut sh.font, 9.0..=28.0).text(t("Texte")).suffix(" pt"));
+                        ui.add(egui::Slider::new(&mut sh.width, 0.0..=1600.0).text(t("Largeur min.")).suffix(" pt"))
+                            .on_hover_text(t("0 : au plus juste autour du code"));
+                        ui.horizontal(|ui| {
+                            label(ui, t("Format"));
+                            for (i, (n, _)) in shot::RATIOS.iter().enumerate() {
+                                ui.selectable_value(&mut sh.ratio, i, t(n));
+                            }
+                        });
+                        ui.checkbox(&mut sh.chrome, t("Barre de fenêtre (pastilles)"));
+                        ui.checkbox(&mut sh.shadow, t("Ombre"));
+                        ui.checkbox(&mut sh.dedent, t("Retirer l'indentation commune"));
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut sh.numbers, t("Numéros de ligne à partir de"));
+                            ui.add_enabled(sh.numbers, egui::DragValue::new(&mut sh.first).range(1..=usize::MAX));
+                        });
+                        label(ui, t("Titre"));
+                        ui.add(TextEdit::singleline(&mut sh.title).desired_width(260.0));
+                        label(ui, t("Note sous le code"));
+                        ui.add(TextEdit::multiline(&mut sh.note).desired_rows(2).desired_width(260.0));
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            label(ui, t("Résolution"));
+                            for k in [1.0, 2.0, 3.0] {
+                                ui.selectable_value(&mut sh.scale, k, format!("{k}×"));
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            copy = primary(ui, &pal, t("Copier l'image")).clicked();
+                            save = ui.button(t("Enregistrer en PNG…")).clicked();
+                        });
+                        if !status.is_empty() {
+                            label(ui, &status);
+                        }
+                    });
+                });
+            });
+        });
+        // Captures du README : export automatique vers ce fichier.
+        static AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if let Some(p) = std::env::var_os("NOTEFAST_SHOT_PNG").filter(|_| !AUTO.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+            sh.note = std::env::var("NOTEFAST_SHOT_NOTE").unwrap_or_default();
+            sh.numbers = true;
+            sh.bg = std::env::var("NOTEFAST_SHOT_BG").ok().and_then(|v| v.parse().ok()).unwrap_or(sh.bg);
+            sh.export(false, Some(p.into()));
+        }
+        if copy {
+            sh.export(true, None);
+        }
+        if save {
+            let name = format!("{}.png", sh.title.trim().trim_end_matches(|c: char| c != '.' && !c.is_alphanumeric()).replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_"));
+            if let Some(p) = FileDialog::new().set_file_name(if name == ".png" { "code.png".into() } else { name }).add_filter("PNG", &["png"]).save_file() {
+                sh.export(false, Some(p));
+            }
+        }
+        self.shot_open = open;
+        self.shot = Some(sh);
+    }
+
     fn folder_ui(&mut self, ui: &mut egui::Ui, root: &Path) {
         let pal = self.pal();
         ui.horizontal(|ui| {
@@ -1835,6 +2004,32 @@ impl App {
             Cmd::KeyBindings => self.keys_ui.open = true,
             Cmd::Print | Cmd::ExportHtml => self.export(cmd == Cmd::Print),
             Cmd::NextDiff | Cmd::PrevDiff => self.goto_diff(cmd == Cmd::NextDiff),
+            Cmd::CodeShot => {
+                // La sélection, sinon le bloc (fonction…) qui commence sur la ligne du curseur, sinon le document.
+                let d = self.doc();
+                let b = &d.buf;
+                let (mut sa, mut sb) = b.sel.range();
+                if sa == sb {
+                    let l = b.line_of(b.sel.head);
+                    match editor::block_end(&b.rope, l) {
+                        Some(e) => {
+                            // La ligne qui ferme le bloc (« } », « ) »…) en fait partie.
+                            let close = e + 1 < b.rope.len_lines() && b.line_text(e + 1).trim_start().starts_with(['}', ')', ']']);
+                            (sa, sb) = (b.line_start(l), b.line_end(if close { e + 1 } else { e }));
+                        }
+                        None => (sa, sb) = (0, b.len()),
+                    }
+                }
+                let first = b.line_of(sa) + 1;
+                let mut sh = shot::Shot::new(b.slice(sa, sb), d.lang.clone(), self.cfg.theme.clone(), first, d.title());
+                if let Some(prev) = &self.shot {
+                    // Réglages repris de la capture précédente.
+                    (sh.bg, sh.custom, sh.padding, sh.font, sh.numbers, sh.chrome, sh.shadow, sh.ratio, sh.scale, sh.width) =
+                        (prev.bg, prev.custom, prev.padding, prev.font, prev.numbers, prev.chrome, prev.shadow, prev.ratio, prev.scale, prev.width);
+                }
+                self.shot = Some(sh);
+                self.shot_open = true;
+            }
             Cmd::OpenFolder => {
                 let mut dlg = FileDialog::new();
                 if let Some(d) = self.cfg.folder.clone().or_else(|| self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf))) {
@@ -2073,6 +2268,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     ui.label(RichText::new(t("Sur la sélection, ou tout le document s'il n'y en a pas.")).small().weak());
                 });
                 item(ui, Cmd::InsertDate, cmds);
+                item(ui, Cmd::CodeShot, cmds);
                 ui.separator();
                 ui.menu_button(t("Conversion des fins de ligne"), |ui| {
                     let d = &mut self.docs[self.active];
@@ -2565,6 +2761,8 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             for c in [Cmd::ToggleMark, Cmd::Fold, Cmd::SelectAllOcc] {
                 item(ui, c, &mut cmds);
             }
+            ui.separator();
+            item(ui, Cmd::CodeShot, &mut cmds);
         });
         let ctx = ui.ctx().clone();
         match fix {
@@ -2812,6 +3010,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
 
     fn windows(&mut self, ctx: &egui::Context) {
         self.palette_ui(ctx);
+        self.shot_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
         // En haut à droite, sous les onglets, comme dans la plupart des éditeurs (déplaçable par le fond).
