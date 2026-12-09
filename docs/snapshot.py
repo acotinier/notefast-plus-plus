@@ -50,7 +50,7 @@ def shot(name, docs, active=0, theme="Ocean", lang="en", cmds="", wrap=False, **
 
 
 if __name__ == "__main__":
-    which = sys.argv[2:] or ["main", "split", "light", "multicursor", "palette", "symbols"]
+    which = sys.argv[2:] or ["main", "split", "light", "multicursor", "palette", "symbols", "folder", "codeshot"]
     if "main" in which:
         # Code plié et signets, interface en anglais.
         shot("main", [doc("src/editor.rs", marks=[13, 17])], cmds="FoldAll")
@@ -68,3 +68,15 @@ if __name__ == "__main__":
     if "symbols" in which:
         src = (ROOT / "src/grep.rs").read_text(encoding="utf-8")
         shot("symbols", [doc("src/grep.rs", caret=src.index("pub fn start"))], theme="Nord", symbols=True)
+    if "folder" in which:
+        shot("folder", [doc("src/tree.rs")], theme="One Dark", folder=str(ROOT), folder_open=True)
+    if "codeshot" in which:
+        # Fenêtre de capture, puis l'image exportée elle-même (NOTEFAST_SHOT_PNG).
+        src = (ROOT / "src/tree.rs").read_text(encoding="utf-8")
+        d = [doc("src/tree.rs", caret=src.index("pub fn list"))]
+        shot("codeshot", d, theme="One Dark", cmds="CodeShot")
+        os.environ["NOTEFAST_SHOT_PNG"] = str(ROOT / "docs" / "codeshot-example.png")
+        os.environ["NOTEFAST_SHOT_NOTE"] = "Folders first, then files, case-insensitive."
+        shot("_codeshot", d, theme="One Dark", cmds="CodeShot")
+        (ROOT / "docs" / "_codeshot.png").unlink()
+        del os.environ["NOTEFAST_SHOT_PNG"]

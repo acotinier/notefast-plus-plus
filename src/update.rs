@@ -23,10 +23,13 @@ pub fn newer(current: &str, other: &str) -> bool {
 
 fn parse_latest(json: &[u8]) -> Option<Release> {
     let v: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let url = |suffix: &str| {
-        v["assets"].as_array()?.iter().find_map(|a| a["name"].as_str()?.ends_with(suffix).then(|| a["browser_download_url"].as_str().map(String::from))?)
+    let url = |ok: &dyn Fn(&str) -> bool| {
+        v["assets"].as_array()?.iter().find_map(|a| ok(a["name"].as_str()?).then(|| a["browser_download_url"].as_str().map(String::from))?)
     };
-    Some(Release { version: v["tag_name"].as_str()?.trim_start_matches('v').into(), exe_url: url("-windows-x64.exe")?, sha_url: url("-windows-x64.exe.sha256")? })
+    // « notefast.exe » depuis la 0.19 ; avant, un nom avec la version (« notefast-0.18.0-windows-x64.exe »).
+    let exe = url(&|n| n == "notefast.exe").or_else(|| url(&|n| n.ends_with("-windows-x64.exe")))?;
+    let sha = url(&|n| n == "notefast.exe.sha256").or_else(|| url(&|n| n.ends_with("-windows-x64.exe.sha256")))?;
+    Some(Release { version: v["tag_name"].as_str()?.trim_start_matches('v').into(), exe_url: exe, sha_url: sha })
 }
 
 fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
@@ -71,6 +74,16 @@ pub fn install(r: &Release) -> Result<PathBuf, String> {
         let _ = std::fs::rename(&old, &exe);
         return Err(e.to_string());
     }
+    // Version installée par l'installeur : « Applications installées » affiche la nouvelle.
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E2B8E3C-4F57-4C1E-9B7A-2F4E5D8A9C31}_is1";
+    {
+        use std::os::windows::process::CommandExt;
+        let reg = |args: &[&str]| Command::new("reg").args(args).creation_flags(0x0800_0000).output().is_ok_and(|o| o.status.success());
+        if reg(&["query", key]) {
+            reg(&["add", key, "/v", "DisplayVersion", "/d", &r.version, "/f"]);
+            reg(&["add", key, "/v", "DisplayName", "/d", "Notefast++", "/f"]);
+        }
+    }
     Ok(exe)
 }
 
@@ -108,6 +121,12 @@ mod tests {
             {"name":"notefast-0.15.0-windows-x64.exe.sha256","browser_download_url":"https://x/s"},
             {"name":"notefast-0.15.0-windows-x64.exe","browser_download_url":"https://x/e"}]}"#;
         assert_eq!(parse_latest(json), Some(Release { version: "0.15.0".into(), exe_url: "https://x/e".into(), sha_url: "https://x/s".into() }));
+        // Nom fixe, et un installeur à côté qui ne doit pas être pris pour l'exe.
+        let json = br#"{"tag_name":"v0.19.0","assets":[
+            {"name":"notefast-setup.exe","browser_download_url":"https://x/setup"},
+            {"name":"notefast.exe.sha256","browser_download_url":"https://x/s"},
+            {"name":"notefast.exe","browser_download_url":"https://x/e"}]}"#;
+        assert_eq!(parse_latest(json), Some(Release { version: "0.19.0".into(), exe_url: "https://x/e".into(), sha_url: "https://x/s".into() }));
         assert_eq!(parse_latest(b"{}"), None);
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }

@@ -3543,6 +3543,28 @@ fn on_screen(x: f32, y: f32, w: f32) -> bool {
 }
 
 fn main() -> eframe::Result {
+    // Appelé par l'installeur : intégration à l'Explorateur, puis on quitte sans fenêtre.
+    match std::env::args().nth(1).as_deref() {
+        Some("--register") => {
+            // Langue choisie dans l'éditeur s'il a déjà servi, sinon celle de Windows.
+            let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            i18n::set(&cfg.ui_lang);
+            let what = std::env::args().nth(2).unwrap_or_default();
+            if what.contains("menu") {
+                shell::set_menu(true, t("Modifier avec Notefast++"));
+            }
+            if what.contains("openwith") {
+                shell::set_open_with(true);
+            }
+            return Ok(());
+        }
+        Some("--unregister") => {
+            shell::set_menu(false, "");
+            shell::set_open_with(false);
+            return Ok(());
+        }
+        _ => {}
+    }
     update::on_start();
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(Arc::new(egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 }))

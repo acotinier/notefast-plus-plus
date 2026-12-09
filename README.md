@@ -44,6 +44,15 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - sort lines (A→Z, Z→A, case-insensitive, natural order);
   - remove duplicate or empty lines;
   - join lines, trim spaces, convert tabs ↔ spaces.
+- **Code screenshots** (`Ctrl+Shift+K`, also in the Edit and right-click menus): select some code, or put the caret on the first line of a function, and get a clean image of it. The preview updates as you change the theme, language, background (gradients, a solid color of your choice or transparent), padding, text size, width, format (16:9, 1:1…), window bar, shadow, line numbers, title and a note under the code. Copy the image or save it as PNG, at 1×, 2× or 3×.
+
+<p align="center"><img src="docs/codeshot-example.png" alt="A code screenshot made with Notefast++" width="640"></p>
+
+- **Folder panel** (`Ctrl+Shift+E`, File > Open Folder): the tree of a project on the left. Folders are read when you expand them; files created elsewhere show up on their own. The open file is highlighted, and Find in files starts in that folder.
+- **Minimap** on the right: the whole file in color at a glance; click or drag in it to move.
+- **Change history** in the margin, as in Notepad++: orange for lines changed since the last save, green for lines changed and saved.
+- **Links**: `Ctrl+click` on an address (`https://…`, `www.…`) opens it in your browser; holding `Ctrl` underlines it.
+- **Column editor** (`Alt+C`): insert the same text, or numbers that count up (start, step, leading zeros), at every cursor, or down the column from the caret to the end of the file.
 - **Small things that save time**:
   - `Ctrl+C` / `Ctrl+X` with nothing selected copy or cut the whole line, and pasting it puts it back above the current line;
   - drag tabs to reorder them;
@@ -72,6 +81,8 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 <img src="docs/symbols.png" alt="Function list" width="49%">
 <img src="docs/compare.png" alt="Comparing two files" width="49%">
 <img src="docs/find.png" alt="Find and replace" width="49%">
+<img src="docs/folder.png" alt="Folder panel and minimap" width="49%">
+<img src="docs/codeshot.png" alt="Code screenshot settings" width="49%">
 </p>
 
 ## Performance
@@ -111,6 +122,11 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+Tab`, `Ctrl+PgDn` / `Ctrl+Shift+Tab`, `Ctrl+PgUp` | Next / previous tab |
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+Shift+O` | Function list |
+| `Ctrl+Shift+E` | Folder panel |
+| `Ctrl+Shift+K` | Code screenshot |
+| `Alt+C` | Column editor |
+| `Ctrl+B` | Go to matching bracket |
+| `F5` / `F11` | Insert date and time / full screen |
 | `Ctrl+Space` | Complete word |
 | `Ctrl+Alt+C` / `F7` / `Shift+F7` | Compare with previous tab / next / previous difference |
 | `Ctrl+P` | Go to tab, recent file or `:line` |
@@ -138,13 +154,15 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 
 ## Install
 
-Download `notefast-x.y.z-windows-x64.exe` from the [Releases](https://github.com/acotinier/notefast-plus-plus/releases) page and run it. There is no installer, and it is a single exe.
+**Installer**: download [`notefast-setup.exe`](https://github.com/acotinier/notefast-plus-plus/releases/latest/download/notefast-setup.exe) and run it. It installs for your account only, without admin rights, in `%LOCALAPPDATA%\Programs\Notefast++`, with a Start menu shortcut, an optional desktop icon, and optionally "Edit with Notefast++" in the Explorer right-click menu and Notefast++ in "Open with". It is uninstalled from Windows Settings > Apps, like any other program.
 
-The exe is not code-signed, so Windows SmartScreen may warn on first launch. Choose "More info", then "Run anyway". Each release lists the SHA-256 of the exe, so you can check the download.
+**Portable**: [`notefast.exe`](https://github.com/acotinier/notefast-plus-plus/releases/latest/download/notefast.exe) is the same editor as a single file; put it anywhere and run it.
+
+Both links always point to the latest version. The files are not code-signed, so Windows SmartScreen may warn on first launch. Choose "More info", then "Run anyway". Each release lists the SHA-256 of its files, so you can check the download.
 
 Settings, session and unsaved-tab backups are stored in `%APPDATA%\Notefast++`.
 
-**Updates** (from 0.15.0): at startup the editor asks GitHub for the latest release. When there is a newer one, a button appears in the status bar; one click downloads it, checks its SHA-256, replaces the exe and restarts with your tabs. Settings > "Check for updates at startup" turns this off. The exe must be in a folder you can write to (not `Program Files`).
+**Updates** (from 0.15.0): at startup the editor asks GitHub for the latest release. When there is a newer one, a button appears in the status bar; one click downloads it, checks its SHA-256, replaces the exe and restarts with your tabs. Settings > "Check for updates at startup" turns this off. It works for the installed and the portable editor; the portable exe must be in a folder you can write to (not `Program Files`).
 
 ## Build from source
 

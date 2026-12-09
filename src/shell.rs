@@ -67,9 +67,10 @@ pub fn set_open_with(on: bool) -> bool {
         && reg(&["add", &format!(r"{PROGID}\shell\open\command"), "/ve", "/d", &command_line(), "/f"])
 }
 
-/// Au démarrage (fil à part) : si l'exe a changé de dossier, les entrées suivent.
+/// Au démarrage (fil à part) : si l'exe a changé de dossier ou de langue, les entrées suivent.
 pub fn refresh(label: &str) {
-    if menu_command().is_some_and(|c| c != command_line()) {
+    // Réécrit aussi le libellé : il suit la langue de l'interface (l'installeur ne la connaît pas).
+    if menu_command().is_some() {
         set_menu(true, label);
     }
     if reg(&["query", &format!(r"{PROGID}\shell\open\command")]) {
