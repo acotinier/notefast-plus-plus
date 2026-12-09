@@ -1,0 +1,138 @@
+<p align="center"><img src="assets/icon.png" width="96" alt="Notefast++ icon"></p>
+
+<h1 align="center">Notefast++</h1>
+
+<p align="center">
+A fast, lightweight text and code editor for Windows, written in Rust.<br>
+Opens a 250&nbsp;MB file in about a second, stays smooth while you type in it, and never loses unsaved work.
+</p>
+
+<p align="center"><img src="docs/multicursor.jpg" alt="Multi-cursor editing in Notefast++" width="820"></p>
+
+## Why
+
+Notepad++ is great, but it shows its age: no command palette, limited multi-cursor editing, and it slows down on very large files.
+Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, encodings, line tools) and adds the modern editing comforts.
+
+## Features
+
+- **Large files**: the text lives in a rope, and only visible lines are drawn. Syntax highlighting runs on a background thread, so the UI never waits for it.
+- **Syntax highlighting** for about 230 languages, detected from the file name or the first line.
+- **19 themes**, 13 dark and 6 light: Ocean, One Dark, Dracula, Monokai, Nord, Catppuccin, Gruvbox, Solarized, GitHub and more. The whole UI follows the theme, not only the text.
+- **Command palette** (`Ctrl+Shift+P`): every command, theme and language in one fuzzy search.
+- **Go to anything** (`Ctrl+P`): open tabs and recent files, or `:123` to jump to a line.
+- **Multi-cursor**:
+  - `Ctrl+click` adds a cursor.
+  - `Alt+drag` or `Alt+Shift+arrows` makes a column (block) selection.
+  - `Ctrl+Shift+D` selects the next occurrence; `Alt+F3` selects all of them.
+  - Each multi-cursor edit is a single undo step.
+- **Hot exit**: close the editor with unsaved tabs, even never-saved "new 1" tabs, and they all come back exactly as you left them.
+- **File watching**: files changed by another program are reloaded. A log you are reading at the end keeps following new lines, and the reload can be undone.
+- **Single instance**: opening a file from Explorer adds a tab to the running window.
+- **Encodings**: UTF-8, UTF-8 with BOM, UTF-16 LE/BE and ANSI (Windows-1252), detected on load and switchable from the status bar. Line endings (CRLF / LF / CR) are kept on save.
+- **Find and replace**: regex, match case, whole word, "Select all". Occurrences of the word under the caret are highlighted.
+- **Editing tools**:
+  - automatic bracket and quote pairs;
+  - smart Enter between brackets;
+  - move, duplicate, delete or comment lines;
+  - upper, lower, title and inverted case;
+  - sort lines (A→Z, Z→A, case-insensitive, natural order);
+  - remove duplicate or empty lines;
+  - join lines, trim spaces, convert tabs ↔ spaces.
+- **Word wrap**, line numbers, zoom (`Ctrl+wheel`), current-line highlight and bracket matching.
+
+<p align="center">
+<img src="docs/palette.jpg" alt="Command palette" width="49%">
+<img src="docs/light.jpg" alt="GitHub light theme" width="49%">
+</p>
+
+## Performance
+
+Measured on an AMD Ryzen 7 5800H with 32 GB of RAM, Windows 11, both editors opened from the command line on the same file.
+Notepad++ is version 8.9.9.1 (64-bit), started with `-nosession -multiInst`.
+"Ready" is the time until the window title shows the file.
+Memory is the working set 8 s after opening.
+To reproduce, run `python bench/open_bench.py FILE EXE [ARGS...]`.
+
+| File | Notefast++ | Notepad++ |
+|---|---|---|
+| Empty | 0.6–0.8 s · 150 MB | 0.7 s · 82 MB |
+| 50 MB, 775 000 lines of Rust | 0.7 s · 220 MB | 0.8 s · 185 MB |
+| 250 MB, 3.9 million lines | 1.0 s · 450 MB | 1.0 s · 354 MB |
+
+Inside the editor, on the 50 MB file:
+
+| Operation | Time |
+|---|---|
+| Measuring all lines on load | 45 ms |
+| Drawing a frame | 0.14 ms (first frame 10 ms) |
+| Jumping to line 400 000 | 6 ms |
+| Typing a character (worst of 5) | 0.95 ms |
+| Typing one character with 775 000 cursors (one per line) | 0.5 s |
+
+Notefast++ uses more memory at rest, because it draws with the GPU (OpenGL) and keeps the highlighting state.
+In exchange, typing, scrolling and jumping stay instant whatever the file size.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | New / Open / Save |
+| `Ctrl+Alt+S` / `Ctrl+Shift+S` | Save as / Save all |
+| `Ctrl+W` / `Ctrl+Shift+W` / `Ctrl+Shift+T` | Close / Close all / Reopen closed tab |
+| `Ctrl+Tab`, `Ctrl+PgDn` / `Ctrl+Shift+Tab`, `Ctrl+PgUp` | Next / previous tab |
+| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+P` | Go to tab, recent file or `:line` |
+| `Ctrl+G` | Go to line |
+| `Ctrl+F` / `Ctrl+H` | Find / Replace |
+| `F3` / `Shift+F3` | Next / previous match |
+| `Ctrl+D` | Duplicate line or selection |
+| `Ctrl+Shift+D` | Add the next occurrence to the selection |
+| `Alt+F3` | Select all occurrences |
+| `Ctrl+Alt+↑` / `Ctrl+Alt+↓` | Add a cursor above / below |
+| `Ctrl+click`, `Alt+drag`, `Alt+Shift+arrows` | Extra cursor, column selection |
+| `Ctrl+Shift+↑` / `Ctrl+Shift+↓` | Move line up / down |
+| `Ctrl+Shift+L` | Delete line |
+| `Ctrl+J` | Join lines |
+| `Ctrl+Q` | Toggle comment |
+| `Ctrl+U` / `Ctrl+Shift+U` | Lower case / upper case |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
+| `Esc` | Back to a single cursor, close panels |
+
+## Install
+
+Download `notefast-x.y.z-windows-x64.exe` from the [Releases](https://github.com/acotinier/notefast-plus-plus/releases) page and run it. There is no installer, and it is a single exe.
+
+The exe is not code-signed, so Windows SmartScreen may warn on first launch. Choose "More info", then "Run anyway". Each release lists the SHA-256 of the exe, so you can check the download.
+
+Settings, session and unsaved-tab backups are stored in `%APPDATA%\Notefast++`.
+
+## Build from source
+
+You need [Rust](https://rustup.rs) 1.85 or newer.
+
+```
+git clone https://github.com/acotinier/notefast-plus-plus
+cd notefast-plus-plus
+cargo build --release
+```
+
+The binary is written to `target/release/notefast.exe`. Run the tests with `cargo test`.
+
+## Not there yet
+
+These are planned but not done:
+
+- find in files;
+- code folding;
+- split view;
+- macros;
+- plugins;
+- spell checking;
+- printing.
+
+The interface is in French for now.
+
+## License
+
+[MIT](LICENSE) © Alexis (acotinier)

@@ -2,8 +2,7 @@
 //! Notefast++ : un éditeur de texte inspiré de Notepad++, en Rust.
 //! Texte en rope, rendu virtualisé (seules les lignes visibles sont dessinées), coloration en arrière-plan :
 //! l'éditeur reste fluide sur des fichiers de plusieurs centaines de Mo.
-// ponytail: pas de multi-curseur, vue scindée, macros, plugins, pliage de code ni détection
-// de modification externe.
+// ponytail: pas de vue scindée, macros, plugins ni pliage de code.
 
 mod buffer;
 mod doc;
@@ -241,6 +240,8 @@ struct App {
     palette: PaletteUi,
     goto: Option<String>,
     status: String,
+    /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
+    status_seen: (String, f64),
     closed: Vec<PathBuf>,
     title: String,
     shown_uid: u64,
@@ -305,6 +306,7 @@ impl App {
             palette: PaletteUi::default(),
             goto: None,
             status: String::new(),
+            status_seen: (String::new(), 0.0),
             closed: vec![],
             title: String::new(),
             shown_uid: 0,
@@ -1081,7 +1083,8 @@ impl App {
         let line = b.line_of(b.sel.head);
         let col = editor::dcol_of(&b.line_text(line), b.sel.head - b.line_start(line)) + 1;
         let sel_lines = b.line_of(sb) - b.line_of(sa) + 1;
-        let size = format!("{} lignes · {}", b.rope.len_lines(), human_size(b.rope.len_bytes()));
+        let n = b.rope.len_lines();
+        let size = format!("{n} ligne{} · {}", if n > 1 { "s" } else { "" }, human_size(b.rope.len_bytes()));
         let b_lines = b.rope.len_lines();
         let cursors = b.extra.len() + 1;
         let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
@@ -1210,7 +1213,7 @@ impl App {
                 }
                 p.sel = p.sel.min(n.saturating_sub(1));
                 ui.add_space(4.0);
-                ScrollArea::vertical().max_height(400.0).auto_shrink([false, true]).show(ui, |ui| {
+                ScrollArea::vertical().max_height(420.0).min_scrolled_height((n as f32 * 30.0).min(420.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for (i, (label, hint, item)) in items.iter().take(n).enumerate() {
                         let selected = i == p.sel;
                         let resp = ui.add(
@@ -1411,6 +1414,11 @@ impl eframe::App for App {
 
         // Surveillance des fichiers : au retour dans la fenêtre, puis toutes les 2 s.
         let (now, focused) = ctx.input(|i| (i.time, i.focused));
+        if self.status != self.status_seen.0 {
+            self.status_seen = (self.status.clone(), now);
+        } else if !self.status.is_empty() && now - self.status_seen.1 > 6.0 && !self.find.open {
+            self.status.clear();
+        }
         if focused && (!self.was_focused || now - self.last_disk_check > 2.0) {
             self.last_disk_check = now;
             self.check_disk();
@@ -1483,7 +1491,9 @@ fn human_size(n: usize) -> String {
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]).with_drag_and_drop(true).with_title("Notefast++"),
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(Arc::new(egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 }))
+            .with_inner_size([1100.0, 750.0]).with_drag_and_drop(true).with_title("Notefast++"),
         ..Default::default()
     };
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
