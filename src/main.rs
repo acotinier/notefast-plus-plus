@@ -209,11 +209,13 @@ struct Config {
     /// "fr", "en" ou "" (langue de Windows).
     ui_lang: String,
     symbols: bool,
+    /// Vue scindée : part de la largeur donnée au panneau de gauche.
+    split: f32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5 }
     }
 }
 
@@ -1751,7 +1753,8 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             return self.show_doc(ui, self.active);
         };
         let full = ui.available_rect_before_wrap();
-        let mid = (full.center().x).round();
+        let lo = full.left() + 120.0;
+        let mid = (full.left() + full.width() * self.cfg.split).clamp(lo, (full.right() - 120.0).max(lo)).round();
         let left = Rect::from_min_max(full.min, pos2(mid - 1.0, full.max.y));
         let right = Rect::from_min_max(pos2(mid + 1.0, full.min.y), full.max);
         let (a, b) = if self.active_right { (o, self.active) } else { (self.active, o) };
@@ -1759,7 +1762,17 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.show_doc(ui, i));
         }
         let pal = self.pal();
-        ui.painter().vline(mid, full.y_range(), Stroke::new(2.0, pal.border));
+        // Séparateur : glisser pour redimensionner, double-clic pour revenir à la moitié.
+        let grip = ui.interact(Rect::from_x_y_ranges(mid - 4.0..=mid + 4.0, full.y_range()), Id::unique("split_grip"), Sense::click_and_drag());
+        let grip = grip.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+        if let Some(p) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+            self.cfg.split = ((p.x - full.left()) / full.width()).clamp(0.1, 0.9);
+        }
+        if grip.double_clicked() {
+            self.cfg.split = 0.5;
+        }
+        let line = if grip.hovered() || grip.dragged() { pal.accent } else { pal.border };
+        ui.painter().vline(mid, full.y_range(), Stroke::new(2.0, line));
         // Le panneau actif est marqué d'un liseré en haut.
         let act = if self.active_right { right } else { left };
         ui.painter().hline(act.x_range(), act.top() + 1.0, Stroke::new(2.0, pal.accent));
@@ -2417,6 +2430,17 @@ mod tests {
         frame(&mut app, text("!"));
         assert_eq!(by_uid(&app, left), "gauche!");
         assert!(!app.active_right);
+        // Glisser le séparateur (au milieu) jusqu'à x = 300 : le panneau gauche fait 30 %.
+        let mv = |x: f32| egui::Event::PointerMoved(pos2(x, 350.0));
+        let btn = |x: f32, pressed| egui::Event::PointerButton { pos: pos2(x, 350.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![mv(500.0)]);
+        frame(&mut app, vec![btn(500.0, true)]);
+        for x in [450.0, 380.0, 300.0] {
+            frame(&mut app, vec![mv(x)]);
+        }
+        frame(&mut app, vec![btn(300.0, false)]);
+        assert!((app.cfg.split - 0.3).abs() < 0.01, "{}", app.cfg.split);
+        assert_eq!(by_uid(&app, left), "gauche!");
         app.run(&ctx, Cmd::Split);
         frame(&mut app, vec![]);
         assert_eq!(app.other, None);
