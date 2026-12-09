@@ -63,6 +63,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 <img src="docs/light.png" alt="GitHub light theme" width="49%">
 <img src="docs/symbols.png" alt="Function list" width="49%">
 <img src="docs/compare.png" alt="Comparing two files" width="49%">
+<img src="docs/find.png" alt="Find and replace" width="49%">
 </p>
 
 ## Performance

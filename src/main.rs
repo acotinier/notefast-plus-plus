@@ -488,6 +488,8 @@ struct App {
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
     complete: Option<Complete>,
+    /// Onglet actif à l'écran : la ligne sous la barre d'onglets s'interrompt sous lui.
+    tab_rect: Option<Rect>,
     /// Intégration à l'Explorateur, lue dans le registre à la première ouverture du menu.
     shell: Option<shell::State>,
     update: Update,
@@ -572,6 +574,7 @@ impl App {
         langs.sort_by_key(|l| l.to_lowercase());
         langs.dedup();
         theme::install_fonts(ctx);
+        theme::install_style(ctx);
         let mut app = Self {
             docs: vec![],
             active: 0,
@@ -596,6 +599,7 @@ impl App {
             recording: None,
             macro_steps: vec![],
             complete: None,
+            tab_rect: None,
             shell: None,
             update: Update::None,
             update_rx,
@@ -2051,6 +2055,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, bg);
                     if active {
                         p.rect_filled(Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(rect.width() - 12.0, 2.0)), 1.0, pal.accent);
+                        self.tab_rect = Some(rect.intersect(ui.clip_rect()));
                     }
                     p.galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, color);
                     let x = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(18.0, 18.0));
@@ -2588,103 +2593,105 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         self.palette_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
-        let title = if self.find.files { t("Rechercher dans les fichiers") } else if self.find.replace { t("Remplacer") } else { t("Rechercher") };
-        // En haut à droite, sous les onglets, comme dans la plupart des éditeurs (déplaçable).
-        let top_right = pos2(ctx.content_rect().right() - 24.0, 64.0);
-        let border = self.pal().border;
-        egui::Window::new(title).id(Id::unique("find")).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::RIGHT_TOP).default_pos(top_right).show(ctx, |ui| {
-            // Champs et cases bordés : sans bordure ils se fondent dans la fenêtre des thèmes sombres.
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, border);
-            let f = &mut self.find;
-            ui.horizontal(|ui| {
-                if ui.selectable_label(!f.replace && !f.files, t("Rechercher")).clicked() {
-                    (f.replace, f.files) = (false, false);
-                }
-                if ui.selectable_label(f.replace && !f.files, t("Remplacer")).clicked() {
-                    (f.replace, f.files) = (true, false);
-                }
-                if ui.selectable_label(f.files, t("Dans les fichiers")).clicked() {
-                    f.files = true;
-                }
-            });
-            egui::Grid::new("find_grid").num_columns(2).show(ui, |ui| {
-                ui.label(t("Rechercher :"));
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                let r = ui.add(TextEdit::singleline(&mut f.what).id(Id::unique("find_what")).desired_width(260.0));
-                if std::mem::take(&mut f.focus) {
-                    r.request_focus();
-                }
-                if enter && (r.has_focus() || r.lost_focus()) {
-                    act = Some(if f.files { FindAct::InFiles } else if ui.input(|i| i.modifiers.shift) { FindAct::Prev } else { FindAct::Next });
-                    r.request_focus(); // Entrée suivante = occurrence suivante
-                }
-                ui.end_row();
+        // En haut à droite, sous les onglets, comme dans la plupart des éditeurs (déplaçable par le fond).
+        let top_right = pos2(ctx.content_rect().right() - 24.0, 72.0);
+        let pal = self.pal();
+        if open {
+            egui::Window::new("find").id(Id::unique("find")).title_bar(false).collapsible(false).resizable(false).pivot(egui::Align2::RIGHT_TOP).default_pos(top_right).show(ctx, |ui| {
+                dialog_look(ui, &pal);
+                let f = &mut self.find;
+                ui.horizontal(|ui| {
+                    let cur = if f.files { 2 } else if f.replace { 1 } else { 0 };
+                    match segmented(ui, &pal, &[t("Rechercher"), t("Remplacer"), t("Dans les fichiers")], cur) {
+                        Some(0) => (f.replace, f.files) = (false, false),
+                        Some(1) => (f.replace, f.files) = (true, false),
+                        Some(_) => f.files = true,
+                        None => {}
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, &pal, Icon::Close).on_hover_text(t("Fermer (Échap)")).clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                const W: f32 = 300.0;
+                ui.horizontal(|ui| {
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                    let r = ui.add(TextEdit::singleline(&mut f.what).id(Id::unique("find_what")).hint_text(t("Rechercher")).desired_width(W).margin(egui::vec2(8.0, 5.0)));
+                    if std::mem::take(&mut f.focus) {
+                        r.request_focus();
+                    }
+                    if enter && (r.has_focus() || r.lost_focus()) {
+                        act = Some(if f.files { FindAct::InFiles } else if ui.input(|i| i.modifiers.shift) { FindAct::Prev } else { FindAct::Next });
+                        r.request_focus(); // Entrée suivante = occurrence suivante
+                    }
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    toggle(ui, &pal, "Aa", &mut f.case, t("Respecter la casse"));
+                    toggle(ui, &pal, "ab", &mut f.word, t("Mot entier"));
+                    toggle(ui, &pal, ".*", &mut f.regex, t("Expression régulière"));
+                });
                 if f.files {
-                    ui.label(t("Dossier :"));
                     ui.horizontal(|ui| {
-                        ui.add(TextEdit::singleline(&mut f.dir).desired_width(228.0));
-                        if ui.button("…").on_hover_text(t("Choisir un dossier")).clicked()
+                        ui.add(TextEdit::singleline(&mut f.dir).hint_text(t("Dossier")).desired_width(W).margin(egui::vec2(8.0, 5.0)));
+                        if icon_button(ui, &pal, Icon::Folder).on_hover_text(t("Choisir un dossier")).clicked()
                             && let Some(d) = FileDialog::new().set_directory(&f.dir).pick_folder()
                         {
                             f.dir = d.display().to_string();
                         }
                     });
-                    ui.end_row();
-                    ui.label(t("Fichiers :"));
-                    ui.add(TextEdit::singleline(&mut f.filters).hint_text(t("tous   (ex. *.rs *.toml)")).desired_width(260.0));
-                    ui.end_row();
+                    ui.add(TextEdit::singleline(&mut f.filters).hint_text(t("tous   (ex. *.rs *.toml)")).desired_width(W).margin(egui::vec2(8.0, 5.0)));
                 } else if f.replace {
-                    ui.label(t("Remplacer par :"));
-                    ui.add(TextEdit::singleline(&mut f.with).desired_width(260.0));
-                    ui.end_row();
+                    ui.add(TextEdit::singleline(&mut f.with).hint_text(t("Remplacer par")).desired_width(W).margin(egui::vec2(8.0, 5.0)));
+                }
+                ui.add_space(2.0);
+                if f.files {
+                    ui.horizontal(|ui| {
+                        if primary(ui, &pal, t("Tout rechercher")).clicked() {
+                            act = Some(FindAct::InFiles);
+                        }
+                        ui.label(RichText::new(t(".git, target, node_modules… sont ignorés")).color(pal.muted).small());
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if icon_button(ui, &pal, Icon::Up).on_hover_text(t("Précédent (Maj+Entrée)")).clicked() {
+                            act = Some(FindAct::Prev);
+                        }
+                        if icon_button(ui, &pal, Icon::Down).on_hover_text(t("Suivant (Entrée)")).clicked() {
+                            act = Some(FindAct::Next);
+                        }
+                        ui.add_space(6.0);
+                        if ui.button(t("Compter")).clicked() {
+                            act = Some(FindAct::Count);
+                        }
+                        if ui.button(t("Tout sélectionner")).on_hover_text(t("Un curseur par occurrence (multi-curseur)")).clicked() {
+                            act = Some(FindAct::SelectAll);
+                        }
+                        if ui.button(t("Tout lister")).on_hover_text(t("Lignes trouvées dans un panneau en bas")).clicked() {
+                            act = Some(FindAct::ListAll);
+                        }
+                    });
+                    if f.replace {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui.button(t("Remplacer")).clicked() {
+                                act = Some(FindAct::Replace);
+                            }
+                            if primary(ui, &pal, t("Tout remplacer")).clicked() {
+                                act = Some(FindAct::ReplaceAll);
+                            }
+                            if ui.button(t("Dans tous les onglets")).on_hover_text(t("Tout remplacer (tous les onglets)")).clicked() {
+                                act = Some(FindAct::ReplaceAllDocs);
+                            }
+                        });
+                    }
+                }
+                if !self.status.is_empty() {
+                    ui.label(RichText::new(&self.status).color(pal.muted).small());
                 }
             });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut f.case, t("Respecter la casse"));
-                ui.checkbox(&mut f.word, t("Mot entier"));
-                ui.checkbox(&mut f.regex, t("Expression régulière"));
-            });
-            if f.files {
-                ui.horizontal(|ui| {
-                    if ui.button(t("Tout rechercher")).clicked() {
-                        act = Some(FindAct::InFiles);
-                    }
-                    ui.label(RichText::new(t(".git, target, node_modules… sont ignorés")).weak());
-                });
-            } else { ui.horizontal(|ui| {
-                if ui.button(t("◀ Précédent")).clicked() {
-                    act = Some(FindAct::Prev);
-                }
-                if ui.button(t("Suivant ▶")).clicked() {
-                    act = Some(FindAct::Next);
-                }
-                if ui.button(t("Compter")).clicked() {
-                    act = Some(FindAct::Count);
-                }
-                if ui.button(t("Tout sélectionner")).on_hover_text(t("Un curseur par occurrence (multi-curseur)")).clicked() {
-                    act = Some(FindAct::SelectAll);
-                }
-                if ui.button(t("Tout lister")).on_hover_text(t("Lignes trouvées dans un panneau en bas")).clicked() {
-                    act = Some(FindAct::ListAll);
-                }
-            }); }
-            if f.replace && !f.files {
-                ui.horizontal(|ui| {
-                    if ui.button(t("Remplacer")).clicked() {
-                        act = Some(FindAct::Replace);
-                    }
-                    if ui.button(t("Tout remplacer")).clicked() {
-                        act = Some(FindAct::ReplaceAll);
-                    }
-                    if ui.button(t("Tout remplacer (tous les onglets)")).clicked() {
-                        act = Some(FindAct::ReplaceAllDocs);
-                    }
-                });
-            }
-            if !self.status.is_empty() {
-                ui.label(RichText::new(&self.status).weak());
-            }
-        });
+        }
         self.find.open &= open;
         if let Some(a) = act {
             self.find_act(ctx, a);
@@ -2694,9 +2701,9 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             let mut keep = true;
             let mut go = false;
             let total = self.doc().buf.rope.len_lines();
-            let border = self.pal().border;
+            let pal = self.pal();
             egui::Window::new(t("Aller à la ligne")).collapsible(false).resizable(false).open(&mut keep).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0)).show(ctx, |ui| {
-                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, border);
+                dialog_look(ui, &pal);
                 ui.label(tf!("Ligne (1 - {total}) :", "Line (1 - {total}):"));
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 let r = ui.text_edit_singleline(&mut line);
@@ -2793,8 +2800,19 @@ impl App {
             }
         }
         Panel::top("menu").frame(bar(egui::Margin::symmetric(6, 3))).show_separator_line(false).show(ui, |ui| self.menu_bar(ui, &mut cmds));
-        Panel::top("tabs").frame(bar(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.tabs(ui));
-        Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 4))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
+        self.tab_rect = None;
+        let tb = Panel::top("tabs").frame(bar(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.tabs(ui)).response.rect;
+        let line = Stroke::new(1.0, pal.border);
+        let y = tb.bottom() - 0.5;
+        match self.tab_rect.filter(|r| r.width() > 0.0) {
+            Some(a) => {
+                ui.painter().hline(tb.left()..=a.left(), y, line);
+                ui.painter().hline(a.right()..=tb.right(), y, line);
+            }
+            None => _ = ui.painter().hline(tb.x_range(), y, line),
+        }
+        let st = Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 5))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
+        ui.painter().hline(st.response.rect.x_range(), st.response.rect.top(), Stroke::new(1.0, pal.border));
         self.poll_results();
         if self.results.open {
             Panel::bottom("results").resizable(true).default_size(220.0).min_size(80.0).frame(bar(egui::Margin::symmetric(8, 4))).show(ui, |ui| self.results_ui(ui));
@@ -2886,6 +2904,108 @@ fn select_matches(d: &mut Document, matches: impl Iterator<Item = (usize, usize)
 }
 
 /// Entrée de menu : libellé, raccourci, et la commande est ajoutée à `cmds` au clic.
+/// Dialogues : boutons pleins et champs bordés (sans bordure, ils se fondent dans la fenêtre
+/// des thèmes sombres ; les menus gardent leurs boutons transparents).
+fn dialog_look(ui: &mut egui::Ui, pal: &theme::Palette) {
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.weak_bg_fill = theme::mix(pal.panel, pal.fg, 0.08);
+    w.inactive.bg_stroke = Stroke::new(1.0, pal.border);
+    w.hovered.weak_bg_fill = theme::mix(pal.panel, pal.fg, 0.15);
+}
+
+/// Bouton de l'action principale, à la couleur d'accent.
+fn primary(ui: &mut egui::Ui, pal: &theme::Palette, label: &str) -> egui::Response {
+    let fg = if theme::is_dark(pal.accent) { Color32::WHITE } else { Color32::from_gray(15) };
+    ui.add(Button::new(RichText::new(label).color(fg)).fill(pal.accent).stroke(Stroke::NONE))
+}
+
+/// Choix exclusif en pastilles (« Rechercher | Remplacer | Dans les fichiers »). Rend l'index cliqué.
+fn segmented(ui: &mut egui::Ui, pal: &theme::Palette, labels: &[&str], cur: usize) -> Option<usize> {
+    let font = FontId::proportional(13.0);
+    let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), pal.fg)).collect();
+    let w: f32 = galleys.iter().map(|g| g.size().x + 22.0).sum::<f32>() + 4.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    let dark = theme::is_dark(pal.bg);
+    let (well, on) = if dark { (pal.bg, theme::mix(pal.panel, pal.fg, 0.16)) } else { (theme::mix(pal.panel, pal.fg, 0.07), pal.bg) };
+    ui.painter().rect_filled(rect, 7.0, well);
+    let mut x = rect.left() + 2.0;
+    let mut hit = None;
+    for (i, g) in galleys.into_iter().enumerate() {
+        let seg = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(g.size().x + 22.0, rect.height() - 4.0));
+        let r = ui.interact(seg, Id::unique(("seg", i)), Sense::click());
+        if i == cur {
+            ui.painter().rect_filled(seg, 5.0, on);
+            if !dark {
+                ui.painter().rect_stroke(seg, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+            }
+        } else if r.hovered() {
+            ui.painter().rect_filled(seg, 5.0, theme::mix(pal.panel, pal.fg, 0.12));
+        }
+        let color = if i == cur { pal.fg } else { pal.muted };
+        ui.painter().galley(pos2(seg.left() + 11.0, seg.center().y - g.size().y / 2.0), g, color);
+        if r.clicked() {
+            hit = Some(i);
+        }
+        x += seg.width();
+    }
+    hit
+}
+
+/// Bascule compacte (« Aa », « ab », « .* ») : accent quand elle est active.
+fn toggle(ui: &mut egui::Ui, pal: &theme::Palette, text: &str, on: &mut bool, tip: &str) {
+    let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let p = ui.painter();
+    if *on {
+        p.rect_filled(rect, 6.0, pal.accent.gamma_multiply(0.28));
+        p.rect_stroke(rect, 6.0, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+    } else if r.hovered() {
+        p.rect_filled(rect, 6.0, theme::mix(pal.panel, pal.fg, 0.12));
+    }
+    let color = if *on { pal.fg } else { pal.muted };
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, text, FontId::monospace(12.5), color);
+    if r.on_hover_text(tip).clicked() {
+        *on ^= true;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Up,
+    Down,
+    Close,
+    Folder,
+}
+
+/// Petit bouton à icône dessinée (pas de glyphe : le rendu ne dépend pas des polices).
+fn icon_button(ui: &mut egui::Ui, pal: &theme::Palette, icon: Icon) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect, 6.0, theme::mix(pal.panel, pal.fg, 0.12));
+    }
+    let st = Stroke::new(1.5, if r.hovered() { pal.fg } else { pal.muted });
+    let c = rect.center();
+    match icon {
+        Icon::Up | Icon::Down => {
+            let s = if matches!(icon, Icon::Up) { -1.0 } else { 1.0 };
+            p.line_segment([c - vec2(0.0, 5.0 * s), c + vec2(0.0, 5.0 * s)], st);
+            p.line_segment([c + vec2(-4.0, 1.0 * s), c + vec2(0.0, 5.0 * s)], st);
+            p.line_segment([c + vec2(4.0, 1.0 * s), c + vec2(0.0, 5.0 * s)], st);
+        }
+        Icon::Close => {
+            let k = 4.5;
+            p.line_segment([c - vec2(k, k), c + vec2(k, k)], st);
+            p.line_segment([c + vec2(-k, k), c + vec2(k, -k)], st);
+        }
+        Icon::Folder => {
+            let b = Rect::from_center_size(c + vec2(0.0, 1.0), vec2(14.0, 10.0));
+            p.rect_stroke(b, 2.0, st, egui::StrokeKind::Middle);
+            p.line_segment([b.left_top() + vec2(1.0, -2.0), b.left_top() + vec2(5.0, -2.0)], st);
+        }
+    }
+    r
+}
+
 fn item(ui: &mut egui::Ui, cmd: Cmd, cmds: &mut Vec<Cmd>) {
     let sc = match cmd {
         Cmd::Undo => "Ctrl+Z".into(),

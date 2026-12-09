@@ -1,6 +1,6 @@
 //! Thèmes : coloration (syntect, via two-face) + interface egui accordée aux couleurs du thème.
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Visuals};
 use std::collections::HashMap;
 use std::sync::Arc;
 use syntect::highlighting::Theme;
@@ -102,16 +102,21 @@ impl Palette {
 pub fn apply(ctx: &egui::Context, p: &Palette) {
     let dark = is_dark(p.bg);
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
-    let r = CornerRadius::same(5);
+    let r = CornerRadius::same(6);
     v.panel_fill = p.panel;
-    v.window_fill = mix(p.panel, p.bg, 0.5);
+    v.window_fill = if dark { mix(p.panel, p.fg, 0.05) } else { mix(p.bg, p.panel, 0.35) };
+    v.text_edit_bg_color = Some(p.bg);
+    // Ombres douces et larges plutôt que le liseré sombre par défaut.
+    let shade = Color32::from_black_alpha(if dark { 110 } else { 38 });
+    v.window_shadow = Shadow { offset: [0, 10], blur: 32, spread: 0, color: shade };
+    v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: shade };
     v.faint_bg_color = mix(p.panel, p.fg, 0.04);
     v.extreme_bg_color = p.bg;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
     v.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.45 } else { 0.30 });
-    v.selection.stroke = Stroke::new(1.0, p.fg);
+    v.selection.stroke = Stroke::new(1.0, p.accent); // aussi le contour d'un champ actif
     v.hyperlink_color = p.accent;
     v.override_text_color = Some(p.fg);
     let w = &mut v.widgets;
@@ -130,6 +135,30 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     w.hovered.bg_stroke = Stroke::new(1.0, p.border);
     w.active.bg_stroke = Stroke::new(1.0, p.accent);
     ctx.set_visuals(v);
+}
+
+/// Espacements et tailles de texte de l'interface, communs à tous les thèmes : plus d'air que
+/// les valeurs d'egui, qui visent des outils de débogage compacts.
+pub fn install_style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        let sp = &mut s.spacing;
+        sp.item_spacing = egui::vec2(8.0, 6.0);
+        sp.button_padding = egui::vec2(10.0, 4.0);
+        sp.interact_size.y = 24.0;
+        sp.menu_margin = Margin::same(6);
+        sp.window_margin = Margin::same(14);
+        sp.menu_spacing = 4.0;
+        sp.icon_spacing = 6.0;
+        sp.scroll = egui::style::ScrollStyle::floating();
+        s.text_styles = [
+            (TextStyle::Small, FontId::proportional(11.5)),
+            (TextStyle::Body, FontId::proportional(13.5)),
+            (TextStyle::Button, FontId::proportional(13.5)),
+            (TextStyle::Heading, FontId::proportional(15.5)),
+            (TextStyle::Monospace, FontId::monospace(13.0)),
+        ]
+        .into();
+    });
 }
 
 /// Polices système Windows si présentes (Consolas pour le code, Segoe UI pour l'interface).
