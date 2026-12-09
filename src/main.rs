@@ -547,6 +547,7 @@ struct App {
     /// Onglets affichés en hexadécimal, et les octets du texte non enregistré (onglet, version).
     hex: std::collections::HashSet<u64>,
     hex_bytes: ((u64, u64), Arc<Vec<u8>>),
+    hex_edit: HashMap<u64, HexEdit>,
     status: String,
     /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
     status_seen: (String, f64),
@@ -674,6 +675,7 @@ impl App {
             pdf: None,
             hex: Default::default(),
             hex_bytes: ((0, u64::MAX), Default::default()),
+            hex_edit: HashMap::new(),
             status: String::new(),
             status_seen: (String::new(), 0.0),
             closed: vec![],
@@ -964,6 +966,9 @@ impl App {
 
     /// Demande quoi faire d'un document modifié. false = annuler.
     fn confirm_close(&mut self, i: usize) -> bool {
+        if !self.confirm_hex(i) {
+            return false;
+        }
         if !self.docs[i].dirty() {
             return true;
         }
@@ -1798,15 +1803,16 @@ impl App {
         }
     }
 
-/// Octets du fichier, 16 par ligne : position, hexadécimal, caractères. En lecture seule.
+/// Octets du fichier, 16 par ligne : position, hexadécimal, caractères.
     /// Fichier enregistré : lu sur le disque, seulement les lignes visibles (un fichier énorme
-    /// s'affiche tout de suite). Sinon : le texte tel qu'il serait enregistré.
+    /// s'affiche tout de suite), et modifiable octet par octet (remplacement, Ctrl+S écrit les
+    /// octets changés à leur place). Sinon : le texte tel qu'il serait enregistré, en lecture seule.
     fn hex_ui(&mut self, ui: &mut egui::Ui, i: usize) {
         use std::io::{Read, Seek};
         let pal = self.pal();
         let d = &self.docs[i];
         let disk = d.path.clone().filter(|p| !d.dirty() && p.is_file());
-        let d_uid = d.uid;
+        let uid = d.uid;
         if disk.is_none() && self.hex_bytes.0 != (d.uid, d.buf.version) {
             let b = doc::encode_rope(&d.buf.rope, d.eol, d.encoding).unwrap_or_default();
             self.hex_bytes = ((d.uid, d.buf.version), Arc::new(b));
@@ -1815,39 +1821,192 @@ impl App {
         let len = disk.as_ref().map_or(mem.len() as u64, |p| std::fs::metadata(p).map_or(0, |m| m.len()));
         let font = egui::FontId::monospace(self.cfg.font_size);
         let (cw, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+        let mut file = disk.as_ref().and_then(|p| std::fs::File::open(p).ok());
+        let read = |file: &mut Option<std::fs::File>, start: u64, n: usize| -> Vec<u8> {
+            match file.as_mut() {
+                Some(f) => {
+                    let mut buf = vec![0; n];
+                    let got = f.seek(std::io::SeekFrom::Start(start)).and_then(|_| f.read(&mut buf)).unwrap_or(0);
+                    buf.truncate(got);
+                    buf
+                }
+                None => mem[(start as usize).min(mem.len())..(start as usize + n).min(mem.len())].to_vec(),
+            }
+        };
+        let editable = disk.is_some() && len > 0;
+        let he = self.hex_edit.entry(uid).or_default();
+        let id = Id::unique(("hexview", uid));
         egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            let src = if disk.is_some() { t("fichier sur le disque") } else { t("texte non enregistré, encodé comme à l'enregistrement") };
-            ui.label(RichText::new(tf!("Lecture seule · {} octets · {}", "Read-only · {} bytes · {}", len, src)).color(pal.muted).small());
+            let info = match (editable, he.patches.is_empty()) {
+                (false, _) if disk.is_some() => tf!("Lecture seule · {} octets", "Read-only · {} bytes", len),
+                (false, _) => tf!("Lecture seule · {} octets · texte non enregistré, encodé comme à l'enregistrement", "Read-only · {} bytes · unsaved text, encoded as it would be saved", len),
+                (true, true) => tf!("{} octets · tapez pour remplacer, Tab : hexadécimal ↔ caractères", "{} bytes · type to overwrite, Tab: hex ↔ characters", len),
+                (true, false) => tf!("{} octets · {} modifié(s) : Ctrl+S pour écrire dans le fichier, Ctrl+Z pour annuler", "{} bytes · {} changed: Ctrl+S writes them to the file, Ctrl+Z undoes", len, he.patches.len()),
+            };
+            ui.label(RichText::new(info).color(if he.patches.is_empty() { pal.muted } else { pal.accent }).small());
             ui.add_space(4.0);
-            let mut file = disk.as_ref().and_then(|p| std::fs::File::open(p).ok());
+            // Clavier : seulement quand la vue a le focus (clic dedans, ou à l'ouverture).
+            let focused = ui.memory(|m| m.has_focus(id));
+            let visible_rows = ((ui.available_height() / row_h) as u64).max(1);
+            if focused && editable {
+                let evs = ui.input(|inp| inp.events.clone());
+                for ev in evs {
+                    match ev {
+                        egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                            let to = match key {
+                                Key::ArrowLeft => Some(he.cur.saturating_sub(1)),
+                                Key::ArrowRight => Some(he.cur + 1),
+                                Key::ArrowUp => Some(he.cur.saturating_sub(16)),
+                                Key::ArrowDown => Some(he.cur + 16),
+                                Key::PageUp => Some(he.cur.saturating_sub(16 * visible_rows)),
+                                Key::PageDown => Some(he.cur + 16 * visible_rows),
+                                Key::Home if modifiers.command => Some(0),
+                                Key::End if modifiers.command => Some(len),
+                                Key::Home => Some(he.cur / 16 * 16),
+                                Key::End => Some(he.cur / 16 * 16 + 15),
+                                _ => None,
+                            };
+                            if let Some(to) = to {
+                                he.move_to(to, len);
+                            } else if key == Key::Tab {
+                                he.ascii ^= true;
+                                he.low = false;
+                            } else if key == Key::Z && modifiers.command {
+                                he.undo();
+                            }
+                        }
+                        egui::Event::Text(t) => {
+                            for c in t.chars() {
+                                let orig = read(&mut file, he.cur, 1).first().copied().unwrap_or(0);
+                                he.type_char(c, orig, len);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Tab et les flèches restent dans la vue.
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+            }
             let rows = len.div_ceil(16) as usize;
             // show_rows compte l'espacement entre éléments dans la hauteur d'une ligne.
             ui.spacing_mut().item_spacing.y = 0.0;
-            ScrollArea::both().id_salt(("hex", d_uid)).auto_shrink(false).show_rows(ui, row_h, rows, |ui, range| {
+            let mut area = ScrollArea::both().id_salt(("hex", uid)).auto_shrink(false);
+            if std::mem::take(&mut he.scroll) {
+                let row = (he.cur / 16) as f32;
+                let (top, h) = (he.view.0, he.view.1);
+                if row * row_h < top || (row + 1.0) * row_h > top + h {
+                    area = area.vertical_scroll_offset((row * row_h - h / 2.0).max(0.0));
+                }
+            }
+            let out = area.show_rows(ui, row_h, rows, |ui, range| {
                 let start = range.start as u64 * 16;
                 let n = ((range.end - range.start) * 16).min((len - start.min(len)) as usize);
-                let chunk: Vec<u8> = match file.as_mut() {
-                    Some(f) => {
-                        let mut buf = vec![0; n];
-                        let got = f.seek(std::io::SeekFrom::Start(start)).and_then(|_| f.read(&mut buf)).unwrap_or(0);
-                        buf.truncate(got);
-                        buf
-                    }
-                    None => mem[start as usize..start as usize + n].to_vec(),
-                };
+                let mut chunk = read(&mut file, start, n);
+                let changed = he.overlay(start, &mut chunk);
                 let (rect, _) = ui.allocate_exact_size(vec2(cw * 78.0, row_h * (range.end - range.start) as f32), Sense::hover());
+                let resp = ui.interact(rect, id, Sense::click());
+                if resp.clicked() {
+                    resp.request_focus();
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let row = start + ((p.y - rect.top()) / row_h) as u64 * 16;
+                        let col = (p.x - rect.left()) / cw;
+                        let (byte, ascii) = match col {
+                            c if c >= 60.0 => (((c - 61.0).max(0.0) as u64).min(15), true),
+                            c => {
+                                // Colonnes hexadécimales : 3 caractères par octet, un espace de plus au milieu.
+                                let x = (c - 10.0).max(0.0) - if c >= 34.0 { 1.0 } else { 0.0 };
+                                (((x / 3.0) as u64).min(15), false)
+                            }
+                        };
+                        he.move_to(row + byte, len);
+                        he.ascii = ascii;
+                    }
+                }
                 let p = ui.painter();
+                let hex_col = |b: usize| 10.0 + b as f32 * 3.0 + if b >= 8 { 1.0 } else { 0.0 };
                 for (k, row) in chunk.chunks(16).enumerate() {
                     let y = rect.top() + k as f32 * row_h;
                     let at = |col: f32| pos2(rect.left() + col * cw, y);
                     p.text(at(0.0), egui::Align2::LEFT_TOP, format!("{:08X}", start + k as u64 * 16), font.clone(), pal.muted);
-                    let (hex, ascii) = hex_row(row);
-                    p.text(at(10.0), egui::Align2::LEFT_TOP, hex, font.clone(), pal.fg);
-                    p.text(at(61.0), egui::Align2::LEFT_TOP, ascii, font.clone(), pal.muted);
+                    for (j, &b) in row.iter().enumerate() {
+                        let off = start + (k * 16 + j) as u64;
+                        if off == he.cur && editable {
+                            // Curseur : la case active est pleine, l'autre colonne seulement soulignée.
+                            let fill = pal.accent.gamma_multiply(if focused { 0.35 } else { 0.15 });
+                            let (main, other) = if he.ascii { (61.0 + j as f32, hex_col(j)) } else { (hex_col(j), 61.0 + j as f32) };
+                            let w = if he.ascii { 1.0 } else { 2.0 };
+                            p.rect_filled(Rect::from_min_size(at(main), vec2(cw * w, row_h)), 2.0, fill);
+                            if !he.ascii && he.low {
+                                p.rect_filled(Rect::from_min_size(at(main + 1.0) + vec2(0.0, row_h - 2.0), vec2(cw, 2.0)), 0.0, pal.accent);
+                            }
+                            let ow = if he.ascii { 2.0 } else { 1.0 };
+                            p.rect_filled(Rect::from_min_size(at(other) + vec2(0.0, row_h - 2.0), vec2(cw * ow, 2.0)), 0.0, pal.accent);
+                        }
+                        let col = if changed.contains(&off) { pal.accent } else { pal.fg };
+                        p.text(at(hex_col(j)), egui::Align2::LEFT_TOP, format!("{b:02X}"), font.clone(), col);
+                        let ch = if (0x20..0x7f).contains(&b) { b as char } else { '.' };
+                        p.text(at(61.0 + j as f32), egui::Align2::LEFT_TOP, ch.to_string(), font.clone(), if changed.contains(&off) { pal.accent } else { pal.muted });
+                    }
                 }
             });
+            he.view = (out.state.clamped_offset().y, out.inner_rect.height());
+            if he.focus {
+                he.focus = false;
+                ui.memory_mut(|m| m.request_focus(id));
+            }
         });
+    }
+
+    /// Écrit les octets modifiés de la vue hexadécimale à leur place dans le fichier, puis relit
+    /// le document. false si l'écriture a échoué (rien n'est perdu : les octets restent en attente).
+    fn hex_save(&mut self, i: usize) -> bool {
+        use std::io::{Seek, Write};
+        let uid = self.docs[i].uid;
+        let Some(path) = self.docs[i].path.clone() else { return false };
+        let Some(he) = self.hex_edit.get_mut(&uid).filter(|h| !h.patches.is_empty()) else { return true };
+        let res = std::fs::OpenOptions::new().write(true).open(&path).and_then(|mut f| {
+            for &(off, b) in &he.patches {
+                f.seek(std::io::SeekFrom::Start(off))?;
+                f.write_all(&[b])?;
+            }
+            f.flush()
+        });
+        match res {
+            Ok(()) => {
+                let n = he.patches.len();
+                he.patches.clear();
+                if let Err(e) = self.docs[i].reload() {
+                    self.status = tf!("Rechargement impossible : {e}", "Could not reload: {e}");
+                } else {
+                    self.status = tf!("{n} octet(s) écrit(s) dans {}", "{n} byte(s) written to {}", path.display());
+                }
+                true
+            }
+            Err(e) => {
+                self.status = tf!("Échec de l'écriture : {e}", "Could not write: {e}");
+                false
+            }
+        }
+    }
+
+    /// Octets modifiés en hexadécimal et pas encore écrits : les écrire, les abandonner ou
+    /// annuler (false).
+    fn confirm_hex(&mut self, i: usize) -> bool {
+        let uid = self.docs[i].uid;
+        if self.hex_edit.get(&uid).is_none_or(|h| h.patches.is_empty()) {
+            return true;
+        }
+        self.active = i;
+        let msg = tf!("Écrire les octets modifiés dans « {} » ?", "Write the changed bytes to “{}”?", self.docs[i].title());
+        match ask("Notefast++", &msg, MessageButtons::YesNoCancel) {
+            MessageDialogResult::Yes => self.hex_save(i),
+            MessageDialogResult::No => {
+                self.hex_edit.remove(&uid);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn folder_ui(&mut self, ui: &mut egui::Ui, root: &Path) {
@@ -1991,7 +2150,12 @@ impl App {
                 }
             }
             Cmd::Save => {
-                self.save(self.active, false);
+                // Vue hexadécimale avec des octets modifiés : ce sont eux qu'on écrit.
+                if self.hex_edit.get(&self.doc().uid).is_some_and(|h| !h.patches.is_empty()) {
+                    self.hex_save(self.active);
+                } else {
+                    self.save(self.active, false);
+                }
             }
             Cmd::SaveAs => {
                 self.save(self.active, true);
@@ -2080,6 +2244,12 @@ impl App {
             Cmd::UrlDec => self.convert(ctx, ops::convert::url_decode, "URL"),
             Cmd::JsonPretty => self.convert(ctx, ops::convert::json_pretty, "JSON"),
             Cmd::JsonMinify => self.convert(ctx, ops::convert::json_minify, "JSON"),
+            Cmd::Undo if self.hex.contains(&self.doc().uid) => {
+                let uid = self.doc().uid;
+                if let Some(h) = self.hex_edit.get_mut(&uid) {
+                    h.undo();
+                }
+            }
             Cmd::Undo | Cmd::Redo | Cmd::SelectAll => {
                 let d = self.doc_mut();
                 d.buf.extra.clear();
@@ -2145,8 +2315,15 @@ impl App {
             Cmd::MdPreview => self.cfg.md_preview ^= true,
             Cmd::HexView => {
                 let uid = self.doc().uid;
-                if !self.hex.remove(&uid) {
+                if self.hex.contains(&uid) {
+                    if self.confirm_hex(self.active) {
+                        self.hex.remove(&uid);
+                        self.hex_edit.remove(&uid);
+                        self.focus_editor(ctx);
+                    }
+                } else {
                     self.hex.insert(uid);
+                    self.hex_edit.entry(uid).or_default().focus = true;
                 }
             }
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
@@ -3575,7 +3752,8 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            let ok = (self.cfg.hot_exit && self.session) || (0..self.docs.len()).all(|i| self.confirm_close(i));
+            // Les octets modifiés en hexadécimal ne sont pas gardés par la session : toujours demander.
+            let ok = (0..self.docs.len()).all(|i| self.confirm_hex(i)) && ((self.cfg.hot_exit && self.session) || (0..self.docs.len()).all(|i| self.confirm_close(i)));
             if ok {
                 self.save_session(true);
                 if let Some(exe) = self.relaunch.take() {
@@ -3827,15 +4005,73 @@ fn print_pdf(exe: &Path, page: &Path, out: &Path) -> Result<(), String> {
     }
 }
 
-/// Une ligne de la vue hexadécimale : « 48 65 … » (espace de plus au milieu) et les caractères
-/// imprimables, un point pour les autres.
-fn hex_row(row: &[u8]) -> (String, String) {
-    let mut hex = String::with_capacity(50);
-    for (i, b) in row.iter().enumerate() {
-        hex += &format!("{}{b:02X}", if i == 0 { "" } else if i == 8 { "  " } else { " " });
+/// Édition d'un fichier dans la vue hexadécimale : curseur, et octets remplacés pas encore écrits
+/// (dans l'ordre : le dernier l'emporte, Ctrl+Z retire le dernier).
+#[derive(Default)]
+struct HexEdit {
+    cur: u64,
+    /// Deuxième chiffre hexadécimal de l'octet en cours.
+    low: bool,
+    /// Curseur dans la colonne des caractères.
+    ascii: bool,
+    patches: Vec<(u64, u8)>,
+    /// Faire voir le curseur ; position et hauteur de la vue à l'image précédente.
+    scroll: bool,
+    view: (f32, f32),
+    focus: bool,
+}
+
+impl HexEdit {
+    fn move_to(&mut self, off: u64, len: u64) {
+        self.cur = off.min(len.saturating_sub(1));
+        self.low = false;
+        self.scroll = true;
     }
-    let ascii = row.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
-    (hex, ascii)
+
+    fn byte(&self, off: u64, orig: u8) -> u8 {
+        self.patches.iter().rev().find(|p| p.0 == off).map_or(orig, |p| p.1)
+    }
+
+    /// Une touche tapée : un chiffre hexadécimal (ou un caractère dans la colonne de droite)
+    /// remplace l'octet sous le curseur. `orig` : sa valeur dans le fichier.
+    fn type_char(&mut self, c: char, orig: u8, len: u64) {
+        let cur = self.byte(self.cur, orig);
+        if self.ascii {
+            if (' '..='~').contains(&c) {
+                self.patches.push((self.cur, c as u8));
+                self.move_to(self.cur + 1, len);
+            }
+        } else if let Some(v) = c.to_digit(16) {
+            let v = v as u8;
+            let b = if self.low { (cur & 0xF0) | v } else { (v << 4) | (cur & 0x0F) };
+            self.patches.push((self.cur, b));
+            if self.low {
+                self.move_to(self.cur + 1, len);
+            } else {
+                self.low = true;
+            }
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some((off, _)) = self.patches.pop() {
+            self.cur = off;
+            self.low = false;
+            self.scroll = true;
+        }
+    }
+
+    /// Applique les octets modifiés à `chunk` (lu à partir de `start`) ; renvoie leurs positions.
+    fn overlay(&self, start: u64, chunk: &mut [u8]) -> HashSet<u64> {
+        let mut changed = HashSet::new();
+        for &(off, b) in &self.patches {
+            if off >= start && off < start + chunk.len() as u64 {
+                chunk[(off - start) as usize] = b;
+                changed.insert(off);
+            }
+        }
+        changed
+    }
 }
 
 type MdJobs = std::rc::Rc<std::cell::RefCell<HashMap<u64, egui::text::LayoutJob>>>;
@@ -3975,9 +4211,66 @@ mod tests {
     }
 
     #[test]
-    fn hex_rows() {
-        assert_eq!(hex_row(b"Hello\n\x00\xffABCDEFGH"), ("48 65 6C 6C 6F 0A 00 FF  41 42 43 44 45 46 47 48".into(), "Hello...ABCDEFGH".into()));
-        assert_eq!(hex_row(b"a"), ("61".into(), "a".into()));
+    fn hex_editing() {
+        let mut h = HexEdit::default();
+        // « 4 », « 1 » : l'octet 0 devient 0x41, le curseur passe au suivant.
+        h.type_char('4', 0x00, 10);
+        assert_eq!((h.cur, h.low, h.byte(0, 0)), (0, true, 0x40));
+        h.type_char('1', 0x00, 10);
+        assert_eq!((h.cur, h.byte(0, 0)), (1, 0x41));
+        h.type_char('z', 0x00, 10);
+        assert_eq!(h.patches.len(), 2);
+        h.ascii = true;
+        h.type_char('B', 0x00, 10);
+        assert_eq!((h.cur, h.byte(1, 0)), (2, b'B'));
+        let mut chunk = [0u8; 4];
+        assert_eq!(h.overlay(0, &mut chunk), HashSet::from([0, 1]));
+        assert_eq!(chunk, [0x41, b'B', 0, 0]);
+        h.undo();
+        assert_eq!((h.cur, h.byte(1, 7)), (1, 7));
+        h.move_to(99, 10);
+        assert_eq!(h.cur, 9);
+    }
+
+    /// Ctrl+S dans la vue hexadécimale écrit les octets à leur place, sans toucher au reste.
+    #[test]
+    fn hex_typing_and_ctrl_s() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let p = std::env::temp_dir().join(format!("nf_hexk_{}.bin", std::process::id()));
+        std::fs::write(&p, b"abc").unwrap();
+        app.open_path(&p);
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), events, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        frame(&mut app, vec![]);
+        app.run(&ctx, Cmd::HexView);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("4F".into())]);
+        let key = |key, command| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: if command { Modifiers::COMMAND } else { Modifiers::NONE } };
+        frame(&mut app, vec![key(Key::Tab, false), egui::Event::Text("Z".into())]);
+        frame(&mut app, vec![key(Key::S, true)]);
+        assert_eq!(std::fs::read(&p).unwrap(), b"OZc");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn hex_save_writes_in_place() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let p = std::env::temp_dir().join(format!("nf_hex_{}.bin", std::process::id()));
+        std::fs::write(&p, b"Hello, world").unwrap();
+        app.open_path(&p);
+        let uid = app.doc().uid;
+        app.hex.insert(uid);
+        app.hex_edit.entry(uid).or_default().patches = vec![(0, b'J'), (7, b'W')];
+        assert!(app.hex_save(app.active));
+        assert_eq!(std::fs::read(&p).unwrap(), b"Jello, World");
+        assert_eq!(app.doc().buf.text(), "Jello, World");
+        assert!(app.hex_edit[&uid].patches.is_empty());
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
