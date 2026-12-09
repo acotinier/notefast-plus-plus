@@ -50,7 +50,7 @@ def shot(name, docs, active=0, theme="Ocean", lang="en", cmds="", wrap=False, **
 
 
 if __name__ == "__main__":
-    which = sys.argv[2:] or ["main", "split", "light", "multicursor", "palette", "symbols", "folder", "codeshot"]
+    which = sys.argv[2:] or ["main", "split", "light", "multicursor", "palette", "symbols", "folder", "codeshot", "markdown", "hex"]
     if "main" in which:
         # Code plié et signets, interface en anglais.
         shot("main", [doc("src/editor.rs", marks=[13, 17])], cmds="FoldAll")
@@ -80,3 +80,7 @@ if __name__ == "__main__":
         shot("_codeshot", d, theme="One Dark", cmds="CodeShot")
         (ROOT / "docs" / "_codeshot.png").unlink()
         del os.environ["NOTEFAST_SHOT_PNG"]
+    if "markdown" in which:
+        shot("markdown", [doc("README.md")], theme="One Dark", spell="off")
+    if "hex" in which:
+        shot("hex", [doc("assets/icon.ico")], theme="One Dark", cmds="HexView")

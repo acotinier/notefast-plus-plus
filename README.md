@@ -66,7 +66,9 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Function list** (`Ctrl+Shift+O`): a side panel with the functions, types and modules of the file (Rust, Python, JavaScript/TypeScript, Go, C/C++/C#/Java/PHP/Kotlin…, Markdown headings). The one around the caret is highlighted; type to filter, `Enter` jumps.
 - **Customizable shortcuts** (Settings > Keyboard Shortcuts, or the palette): click a shortcut and press the new combination; a combination taken from another command moves to the new one. Changes are saved with the settings.
 - **Spell checking** with the dictionaries that come with Windows (nothing to download): mistakes in plain text, Markdown and LaTeX get a red wavy underline; right-click one for suggestions or to add the word to the dictionary. Settings > Spelling picks the language (the interface language by default) or turns it off. Code is not checked.
-- **Print and export to HTML** (File menu): the document with its colors and line numbers. Print opens the page in your browser with the print dialog, so you get its preview, margins and "Save as PDF"; export writes the page in the current theme.
+- **Print, export to PDF and HTML** (File menu): the document with its colors and line numbers. Print opens the page in your browser with the print dialog, so you get its preview and margins. Export to PDF writes the file directly, through Edge or Chrome without opening a window, with no header or footer. Print and PDF use a light theme; HTML export uses the current one.
+- **Markdown preview** (`Ctrl+Shift+M`, View menu): Markdown files get a rendered view beside the text, updated as you type: headings, lists, tables, code, quotes, task lists. Web links open in your browser, links to other files open them in a tab. HTML blocks show their text; images are not shown.
+- **Hex view** (`Ctrl+Shift+H`, View menu): the bytes of the file, 16 per line, with offsets and the printable characters. A saved file is read from disk, only the lines on screen, so even a huge binary opens at once; an unsaved tab shows its text as it would be saved. It is read-only.
 - **Windows integration** (Settings > Windows Integration): "Edit with Notefast++" in the Explorer right-click menu, and Notefast++ in "Open with" for text and code files, for your account only (no admin rights). The window opens where you left it.
 - **Updates in one click**: a button in the status bar when a new version is out; it downloads, verifies, replaces the exe and restarts with your tabs.
 - **Right-click menus**: the editor offers cut, copy, paste, comment, bookmark and fold; a tab offers close others, close to the right, copy path, show in Explorer and move to the other view.
@@ -83,6 +85,8 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 <img src="docs/find.png" alt="Find and replace" width="49%">
 <img src="docs/folder.png" alt="Folder panel and minimap" width="49%">
 <img src="docs/codeshot.png" alt="Code screenshot settings" width="49%">
+<img src="docs/markdown.png" alt="Markdown preview" width="49%">
+<img src="docs/hex.png" alt="Hex view" width="49%">
 </p>
 
 ## Performance
@@ -124,6 +128,7 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+Shift+O` | Function list |
 | `Ctrl+Shift+E` | Folder panel |
 | `Ctrl+Shift+K` | Code screenshot |
+| `Ctrl+Shift+M` / `Ctrl+Shift+H` | Markdown preview / hex view |
 | `Alt+C` | Column editor |
 | `Ctrl+B` | Go to matching bracket |
 | `F5` / `F11` | Insert date and time / full screen |
@@ -174,7 +179,9 @@ cd notefast-plus-plus
 cargo build --release
 ```
 
-The binary is written to `target/release/notefast.exe`. Run the tests with `cargo test`.
+The binary is written to `target/release/notefast.exe`. Run the tests with `cargo test`. The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) 6: `ISCC /DAppVersion=x.y.z installer\notefast.iss` writes `dist\notefast-setup.exe`.
+
+Releases are built by GitHub Actions: pushing a `vX.Y.Z` tag that matches `Cargo.toml` runs the tests, builds the exe and the installer, and creates a draft release with their SHA-256.
 `python docs/snapshot.py` regenerates the screenshots above; it uses a temporary settings folder, so your own session is not touched.
 
 ## Not there yet

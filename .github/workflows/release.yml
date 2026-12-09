@@ -1,0 +1,52 @@
+# Un tag « vX.Y.Z » poussé : tests, exe, installeur, empreintes, release en brouillon.
+# Le brouillon n'est pas « latest » : la mise à jour intégrée ne le voit qu'une fois publié.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Le tag correspond à Cargo.toml
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "tag $GITHUB_REF_NAME, Cargo.toml $v"; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Installeur
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $iscc /Q "/DAppVersion=$env:VERSION" installer\notefast.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Fichiers et empreintes
+        shell: bash
+        run: |
+          cd dist
+          cp ../target/release/notefast.exe notefast.exe
+          # Ancien nom : les versions 0.15 à 0.18 ne savent se mettre à jour qu'avec lui.
+          cp notefast.exe "notefast-$VERSION-windows-x64.exe"
+          for f in notefast-setup.exe notefast.exe "notefast-$VERSION-windows-x64.exe"; do sha256sum "$f" > "$f.sha256"; done
+          {
+            echo "SHA-256:"
+            for f in notefast-setup.exe notefast.exe; do echo "- \`$f\`: \`$(cut -c1-64 "$f.sha256")\`"; done
+          } > notes.md
+      - name: Release en brouillon
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh release create "$GITHUB_REF_NAME" --draft --title "Notefast++ $VERSION" --notes-file notes.md \
+            notefast-setup.exe notefast-setup.exe.sha256 notefast.exe notefast.exe.sha256 \
+            "notefast-$VERSION-windows-x64.exe" "notefast-$VERSION-windows-x64.exe.sha256"
