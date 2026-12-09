@@ -203,6 +203,9 @@ pub struct View {
     pub spell: Vec<(usize, usize)>,
     /// Lignes affichées à la dernière image (première, dernière).
     pub visible: (usize, usize),
+    /// Comparaison : rangées vides (sans numéro ni texte) avant la ligne 0 puis après certaines
+    /// lignes, pour garder face à face les lignes qui se correspondent dans les deux vues.
+    pad: (usize, Vec<(usize, usize)>),
 }
 
 pub struct Settings<'a> {
@@ -239,6 +242,7 @@ impl View {
             diff: vec![],
             spell: vec![],
             visible: (0, 0),
+            pad: (0, vec![]),
             folds: vec![],
             prefix_ok: false,
         }
@@ -300,7 +304,7 @@ impl View {
 /// Table des rangées nécessaire : retour à la ligne (plusieurs rangées par ligne) ou pliage
     /// (0 rangée pour une ligne masquée). Sinon, ligne = rangée.
     fn mapped(&self) -> bool {
-        self.wrap_cols > 0 || !self.folds.is_empty()
+        self.wrap_cols > 0 || !self.folds.is_empty() || self.pad.0 > 0 || !self.pad.1.is_empty()
     }
 
     fn total_rows(&self) -> usize {
@@ -336,6 +340,9 @@ impl View {
         if !self.mapped() {
             return (r.min(self.dlen.len() - 1), 0);
         }
+        if r < self.wrap_prefix[0] {
+            return (0, 0);
+        }
         let l = self.wrap_prefix.partition_point(|&p| p <= r).saturating_sub(1).min(self.dlen.len() - 1);
         (l, r - self.wrap_prefix[l])
     }
@@ -351,7 +358,7 @@ impl View {
         }
         self.wrap_prefix.clear();
         self.wrap_prefix.reserve(self.dlen.len() + 1);
-        let (mut acc, mut f) = (0, 0);
+        let (mut acc, mut f, mut p) = (self.pad.0, 0, 0);
         for (l, &w) in self.dlen.iter().enumerate() {
             self.wrap_prefix.push(acc);
             while f < self.folds.len() && self.folds[f].1 < l {
@@ -361,9 +368,53 @@ impl View {
             if !hidden {
                 acc += if cols == 0 { 1 } else { (w as usize).div_ceil(cols).max(1) };
             }
+            while p < self.pad.1.len() && self.pad.1[p].0 < l {
+                p += 1;
+            }
+            if p < self.pad.1.len() && self.pad.1[p].0 == l {
+                acc += self.pad.1[p].1;
+            }
         }
         self.wrap_prefix.push(acc);
         self.prefix_ok = true;
+    }
+
+    /// Rangées vides de la comparaison : `top` avant la ligne 0, puis (ligne, nombre) après des lignes.
+    pub fn set_pad(&mut self, top: usize, after: Vec<(usize, usize)>) {
+        if self.pad != (top, after.clone()) {
+            self.pad = (top, after);
+            self.prefix_ok = false;
+            self.ensure_rows(self.wrap_cols);
+        }
+    }
+
+    /// Rangées de texte de la ligne `l`, sans les rangées vides de la comparaison.
+    fn text_rows(&self, l: usize) -> usize {
+        if self.wrap_cols == 0 { 1 } else { (self.dlen[l] as usize).div_ceil(self.wrap_cols).max(1) }
+    }
+
+    /// Rangée vide (comparaison) ?
+    fn is_pad_row(&self, r: usize) -> bool {
+        if !self.mapped() {
+            return false;
+        }
+        if r < self.wrap_prefix[0] {
+            return true;
+        }
+        let (l, sub) = self.line_of_row(r);
+        self.line_rows(l) > 0 && sub >= self.text_rows(l)
+    }
+
+    /// Rangée de texte la plus proche de `r` dans le sens du déplacement.
+    fn skip_pad(&self, r: usize, up: bool) -> usize {
+        if !self.is_pad_row(r) {
+            return r;
+        }
+        if r < self.wrap_prefix[0] {
+            return self.wrap_prefix[0];
+        }
+        let (l, _) = self.line_of_row(r);
+        if up || l + 1 >= self.dlen.len() { self.wrap_prefix[l] + self.text_rows(l) - 1 } else { self.wrap_prefix[l + 1] }
     }
 
     fn set_folds(&mut self, folds: Vec<(usize, usize)>) {
@@ -721,6 +772,19 @@ impl View {
             .then(|| buf.slice(sa, sb))
             .filter(|w| w.chars().all(|c| c.is_alphanumeric() || c == '_'));
 
+        // Rangées vides de la comparaison : hachures discrètes (des lignes qui n'existent que de l'autre côté).
+        for r in first..(first + visible + 2).min(total) {
+            if self.is_pad_row(r) {
+                let rect = Rect::from_min_size(pos2(text_rect.left(), y0 + (r - first) as f32 * row_h), vec2(text_rect.width(), row_h));
+                let stroke = Stroke::new(1.0, fg.gamma_multiply(0.08));
+                let mut x = rect.left() - rect.height();
+                while x < rect.right() {
+                    text_painter.line_segment([pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())], stroke);
+                    x += 8.0;
+                }
+            }
+        }
+
         for rw in &rows {
             let ls = buf.line_start(rw.line);
             let n = rw.text.chars().count();
@@ -730,9 +794,8 @@ impl View {
             }
             let k = self.diff.partition_point(|d| d.1 <= rw.line && d.0 < rw.line);
             for &(a, b, c) in self.diff[k..].iter().take_while(|d| d.0 <= rw.line) {
-                if a == b {
-                    text_painter.hline(row_rect.x_range(), rw.y, Stroke::new(2.0, c));
-                } else if rw.line < b {
+                // Bloc vide (a == b) : ce sont les rangées hachurées qui le montrent.
+                if a < b && rw.line < b {
                     text_painter.rect_filled(row_rect, 0.0, c.gamma_multiply(0.22));
                 }
             }
@@ -956,12 +1019,16 @@ impl View {
         let mut rows = vec![];
         let mut r = first;
         while r < total && r < first + count {
+            if self.is_pad_row(r) {
+                r += 1;
+                continue;
+            }
             let (line, sub) = self.line_of_row(r);
             let text = Arc::new(buf.line_text(line));
             let n_chars = text.chars().count();
             let spans = if n_chars > HUGE_LINE { None } else { self.hl.as_mut().and_then(|h| h.spans(&buf.rope, line)) };
             let nrows = self.line_rows(line);
-            for s in sub..nrows {
+            for s in sub..nrows.min(self.text_rows(line)) {
                 if r >= first + count {
                     break;
                 }
@@ -1138,7 +1205,7 @@ impl View {
                     if n > 1 {
                         self.scroll_y = (self.scroll_y + nr as f64 - r as f64).max(0.0);
                     }
-                    self.pos_at_row(buf, nr, want)
+                    self.pos_at_row(buf, self.skip_pad(nr, up), want)
                 };
                 set_head(buf, p);
             }
@@ -1354,6 +1421,20 @@ mod tests {
 #[cfg(test)]
 mod measure {
     use super::*;
+
+    #[test]
+    fn compare_padding_rows() {
+        let buf = Buffer::new("a\nb\nc");
+        let mut v = View::new(&buf);
+        v.set_pad(1, vec![(0, 2)]); // une rangée vide en tête, deux après « a »
+        assert_eq!(v.total_rows(), 6);
+        assert_eq!((0..6).map(|r| v.is_pad_row(r)).collect::<Vec<_>>(), [true, false, true, true, false, false]);
+        assert_eq!((v.line_of_row(1), v.line_of_row(4), v.line_of_row(5)), ((0, 0), (1, 0), (2, 0)));
+        // Flèches : on passe d'une ligne de texte à l'autre par-dessus les rangées vides.
+        assert_eq!((v.skip_pad(2, false), v.skip_pad(3, true), v.skip_pad(0, true)), (4, 1, 1));
+        v.set_pad(0, vec![]);
+        assert_eq!(v.total_rows(), 3);
+    }
 
     #[test]
     fn folding() {

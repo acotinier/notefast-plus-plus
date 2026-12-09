@@ -1167,6 +1167,7 @@ impl App {
         if let Some(c) = self.compare.take() {
             for d in self.docs.iter_mut().filter(|d| d.uid == c.old || d.uid == c.new) {
                 d.view.diff.clear();
+                d.view.set_pad(0, vec![]);
             }
             return self.status = t("Comparaison terminée").into();
         }
@@ -1186,6 +1187,7 @@ impl App {
         let (Some(o), Some(n)) = (self.docs.iter().position(|d| d.uid == c.old), self.docs.iter().position(|d| d.uid == c.new)) else {
             for d in &mut self.docs {
                 d.view.diff.clear();
+                d.view.set_pad(0, vec![]);
             }
             return self.compare = None;
         };
@@ -1203,6 +1205,18 @@ impl App {
             }).collect::<Vec<_>>()
         };
         (self.docs[o].view.diff, self.docs[n].view.diff) = (side(true), side(false));
+        // Lignes vides du côté le plus court de chaque bloc : les lignes qui suivent restent face à face.
+        let (mut pad_o, mut pad_n) = ((0, vec![]), (0, vec![]));
+        for (a, b) in &hunks {
+            let (pad, end, k) = if a.len() < b.len() { (&mut pad_o, a.end, b.len() - a.len()) } else { (&mut pad_n, b.end, a.len() - b.len()) };
+            match (k, end) {
+                (0, _) => {}
+                (k, 0) => pad.0 += k,
+                (k, e) => pad.1.push((e - 1, k)),
+            }
+        }
+        self.docs[o].view.set_pad(pad_o.0, pad_o.1);
+        self.docs[n].view.set_pad(pad_n.0, pad_n.1);
         self.status = match hunks.len() {
             0 => t("Fichiers identiques").into(),
             k => tf!("{k} différence{} (F7 : suivante)", "{k} difference{} (F7: next)", if k > 1 { "s" } else { "" }),
