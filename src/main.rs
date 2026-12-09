@@ -7,6 +7,7 @@
 mod buffer;
 mod doc;
 mod editor;
+mod export;
 mod grep;
 mod highlight;
 mod i18n;
@@ -41,7 +42,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
 }
@@ -54,7 +55,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
             MacroRecord, MacroPlay, MacroPlayToEnd,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -106,6 +107,8 @@ impl Cmd {
             Complete => t("Compléter le mot"),
             Compare => t("Comparer avec l'onglet précédent"),
             KeyBindings => t("Raccourcis clavier…"),
+            Print => t("Imprimer…"),
+            ExportHtml => t("Exporter en HTML…"),
             NextDiff => t("Différence suivante"),
             PrevDiff => t("Différence précédente"),
             ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
@@ -1624,6 +1627,7 @@ impl App {
             Cmd::Complete => self.start_completion(),
             Cmd::Compare => self.toggle_compare(),
             Cmd::KeyBindings => self.keys_ui.open = true,
+            Cmd::Print | Cmd::ExportHtml => self.export(cmd == Cmd::Print),
             Cmd::NextDiff | Cmd::PrevDiff => self.goto_diff(cmd == Cmd::NextDiff),
             Cmd::Symbols => {
                 self.cfg.symbols ^= true;
@@ -1789,6 +1793,9 @@ impl App {
                 item(ui, Cmd::Save, cmds);
                 item(ui, Cmd::SaveAs, cmds);
                 item(ui, Cmd::SaveAll, cmds);
+                ui.separator();
+                item(ui, Cmd::ExportHtml, cmds);
+                item(ui, Cmd::Print, cmds);
                 ui.separator();
                 item(ui, Cmd::Close, cmds);
                 item(ui, Cmd::CloseAll, cmds);
@@ -2274,6 +2281,39 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         for c in cmds {
             self.run(&ctx, c);
             self.focus_editor(&ctx);
+        }
+    }
+
+    /// Imprimer : la page HTML coloriée (thème clair) s'ouvre dans le navigateur, qui lance
+    /// l'impression. Exporter : la même page aux couleurs du thème, enregistrée où l'on veut.
+    fn export(&mut self, print: bool) {
+        let d = self.doc();
+        if d.buf.rope.len_bytes() > 20 << 20 {
+            return self.status = t("Fichier trop gros pour l'impression (20 Mo au plus)").into();
+        }
+        let title = d.path.as_ref().map_or_else(|| d.title(), |p| p.display().to_string());
+        let theme = if print { self.themes.get("GitHub") } else { self.applied.as_ref().unwrap().0.clone() };
+        let d = self.doc();
+        let html = export::html(&d.buf.text(), &title, &self.syntaxes, &d.lang, &theme, print);
+        let dest = if print {
+            Some(std::env::temp_dir().join(format!("notefast-print-{}.html", d.uid)))
+        } else {
+            let name = format!("{}.html", d.title());
+            let dlg = FileDialog::new().set_file_name(&name).add_filter("HTML", &["html", "htm"]);
+            match d.path.as_ref().and_then(|p| p.parent()) {
+                Some(dir) => dlg.set_directory(dir),
+                None => dlg,
+            }
+            .save_file()
+        };
+        let Some(dest) = dest else { return };
+        match std::fs::write(&dest, html) {
+            Ok(()) if print => {
+                let _ = std::process::Command::new("explorer").arg(&dest).spawn();
+                self.status = t("Impression ouverte dans le navigateur").into();
+            }
+            Ok(()) => self.status = tf!("Exporté : {}", "Exported: {}", dest.display()),
+            Err(e) => self.status = tf!("Échec de l'écriture : {e}", "Could not write: {e}"),
         }
     }
 
