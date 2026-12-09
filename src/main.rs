@@ -370,6 +370,8 @@ struct Config {
     show_ws: bool,
     minimap: bool,
     md_preview: bool,
+    /// Orthographe aussi dans les commentaires et les chaînes du code.
+    spell_code: bool,
     /// Panneau dossier : sa racine, et s'il est affiché.
     folder: Option<PathBuf>,
     folder_open: bool,
@@ -381,7 +383,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, spell_code: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
     }
 }
 
@@ -535,6 +537,11 @@ struct App {
     /// Aperçu Markdown : (onglet, version du texte), le texte, le cache du rendu.
     md: ((u64, u64), String),
     md_cache: egui_commonmark::CommonMarkCache,
+    /// Langages des blocs de code du Markdown, leurs rendus coloriés, et le défilement de
+    /// l'aperçu (position de l'éditeur suivie, hauteur défilable).
+    md_tags: Vec<String>,
+    md_jobs: MdJobs,
+    md_scroll: (f32, f32),
     /// Export PDF en cours (navigateur sans fenêtre) : son message de fin.
     pdf: Option<std::sync::mpsc::Receiver<String>>,
     /// Onglets affichés en hexadécimal, et les octets du texte non enregistré (onglet, version).
@@ -661,6 +668,9 @@ impl App {
             shot_open: false,
             md: ((0, u64::MAX), String::new()),
             md_cache: Default::default(),
+            md_tags: vec![],
+            md_jobs: Default::default(),
+            md_scroll: (-1.0, 0.0),
             pdf: None,
             hex: Default::default(),
             hex_bytes: ((0, u64::MAX), Default::default()),
@@ -1730,10 +1740,42 @@ impl App {
         let d = self.doc();
         let key = (d.uid, d.buf.version);
         let base = d.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
+        let frac = d.view.scroll_frac();
         if self.md.0 != key {
             self.md = (key, self.doc().buf.text());
+            self.md_tags = fence_tags(&self.md.1);
         }
-        egui_commonmark::CommonMarkViewer::new().render_html_fn(Some(&md_html)).show_scrollable(egui::Id::unique(("md", key.0)), ui, &mut self.md_cache, &egui_commonmark::CommonMarkScrollOptions::default().viewport_cache(true), &self.md.1);
+        // Blocs de code coloriés comme dans l'éditeur, pour chaque langage présent dans le document.
+        let theme = self.applied.as_ref().unwrap().0.clone();
+        let fns: Vec<(String, Box<egui_commonmark::RenderCodeBlockFn>)> = self
+            .md_tags
+            .iter()
+            .filter(|t| self.syntaxes.find_syntax_by_token(t).is_some())
+            .map(|t| {
+                let (ss, th, jobs, tag) = (self.syntaxes.clone(), theme.clone(), self.md_jobs.clone(), t.clone());
+                let f: Box<egui_commonmark::RenderCodeBlockFn> = Box::new(move |ui: &mut egui::Ui, code: String| md_code(ui, &ss, &tag, &th, &jobs, &code));
+                (t.clone(), f)
+            })
+            .collect();
+        let mut viewer = egui_commonmark::CommonMarkViewer::new().render_html_fn(Some(&md_html));
+        for (t, f) in &fns {
+            viewer = viewer.render_codeblock_fn(t.clone(), Some(f.as_ref()));
+        }
+        if self.md.1.len() > 512 << 10 {
+            // ponytail: très gros Markdown : seules les parties visibles sont dessinées, sans suivre l'éditeur.
+            viewer.show_scrollable(egui::Id::unique(("md", key.0)), ui, &mut self.md_cache, &egui_commonmark::CommonMarkScrollOptions::default().viewport_cache(true), &self.md.1);
+        } else {
+            // L'aperçu suit l'éditeur quand celui-ci défile ; on peut aussi le faire défiler seul.
+            let mut area = ScrollArea::vertical().id_salt(("md", key.0)).auto_shrink(false);
+            if (frac - self.md_scroll.0).abs() > 1e-4 {
+                area = area.vertical_scroll_offset(frac * self.md_scroll.1);
+            }
+            let out = area.show(ui, |ui| viewer.show(ui, &mut self.md_cache, &self.md.1));
+            self.md_scroll = (frac, (out.content_size.y - out.inner_rect.height()).max(0.0));
+        }
+        if self.md_jobs.borrow().len() > 400 {
+            self.md_jobs.borrow_mut().clear();
+        }
         // Les liens cliqués reviennent à la fenêtre : adresses web au navigateur, fichiers voisins dans un onglet.
         let urls: Vec<String> = ui.ctx().output_mut(|o| {
             let mut urls = vec![];
@@ -2493,6 +2535,8 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                             self.cfg.spell = code.into();
                         }
                     }
+                    ui.separator();
+                    ui.checkbox(&mut self.cfg.spell_code, t("Commentaires et chaînes du code"));
                     ui.label(RichText::new(t("Texte brut, Markdown, LaTeX… : les dictionnaires de Windows.")).weak().small());
                 });
                 ui.menu_button(t("Langue de l'interface"), |ui| {
@@ -3026,13 +3070,14 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
     /// Souligne les fautes des lignes affichées, pour les documents en texte (pas le code).
     fn check_spelling(&mut self, i: usize) {
         let d = &self.docs[i];
-        let Some(lang) = self.spell_lang().filter(|_| spell::is_prose(&d.lang)) else {
+        let prose = spell::is_prose(&d.lang);
+        let Some(lang) = self.spell_lang().filter(|_| prose || self.cfg.spell_code && d.view.hl.is_some()) else {
             if !d.view.spell.is_empty() {
                 self.docs[i].view.spell.clear();
             }
             return;
         };
-        let key = (d.buf.version, d.view.visible, lang.clone());
+        let key = (d.buf.version, d.view.visible, format!("{lang}{prose}"));
         if self.spell_seen.get(&d.uid) == Some(&key) {
             return;
         }
@@ -3047,7 +3092,29 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         let (l0, l1) = d.view.visible;
         let l1 = l1.min(l0 + 300).min(d.buf.rope.len_lines() - 1);
         let (a, b) = (d.buf.line_start(l0), d.buf.line_start(l1) + d.buf.rope.line(l1).len_chars());
-        let errs = sp.errors(&d.buf.slice(a, b)).into_iter().map(|(x, y)| (a + x, a + y)).collect();
+        let errs = match (prose, &d.view.hl) {
+            (true, _) | (_, None) => sp.errors(&d.buf.slice(a, b)).into_iter().map(|(x, y)| (a + x, a + y)).collect(),
+            // Code : seulement les commentaires et les chaînes, sans les identifiants qu'ils citent.
+            (false, Some(hl)) => {
+                let mut errs = vec![];
+                for (ra, rb) in hl.prose_ranges(&d.buf.rope, l0, l1) {
+                    let text: Vec<char> = d.buf.slice(ra, rb).chars().collect();
+                    for (x, y) in sp.errors(&text.iter().collect::<String>()) {
+                        let (mut s, mut e) = (x, y);
+                        while s > 0 && !text[s - 1].is_whitespace() && !"\"'`".contains(text[s - 1]) {
+                            s -= 1;
+                        }
+                        while e < text.len() && !text[e].is_whitespace() && !"\"'`".contains(text[e]) {
+                            e += 1;
+                        }
+                        if !spell::looks_like_code(&text[s..e].iter().collect::<String>()) {
+                            errs.push((ra + x, ra + y));
+                        }
+                    }
+                }
+                errs
+            }
+        };
         let uid = d.uid;
         self.docs[i].view.spell = errs;
         self.spell_seen.insert(uid, key);
@@ -3771,6 +3838,56 @@ fn hex_row(row: &[u8]) -> (String, String) {
     (hex, ascii)
 }
 
+type MdJobs = std::rc::Rc<std::cell::RefCell<HashMap<u64, egui::text::LayoutJob>>>;
+
+/// Langages des blocs ```rust (mot d'ouverture, et l'étiquette complète si elle en a plusieurs).
+fn fence_tags(text: &str) -> Vec<String> {
+    let mut tags = std::collections::BTreeSet::new();
+    for l in text.lines() {
+        let l = l.trim_start();
+        if let Some(info) = l.strip_prefix("```").or_else(|| l.strip_prefix("~~~")) {
+            let info = info.trim().trim_start_matches(['`', '~']);
+            if let Some(first) = info.split([' ', ',', '{']).next().filter(|w| !w.is_empty()) {
+                tags.insert(first.to_string());
+                tags.insert(info.to_string());
+            }
+        }
+    }
+    tags.into_iter().collect()
+}
+
+/// Un bloc de code de l'aperçu Markdown, colorié par syntect ; le rendu est gardé tant que le
+/// code, le langage, le thème et la taille ne changent pas.
+fn md_code(ui: &mut egui::Ui, ss: &SyntaxSet, tag: &str, th: &Theme, jobs: &MdJobs, code: &str) {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let col = |c: syntect::highlighting::Color| Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
+    let mut h = std::hash::DefaultHasher::new();
+    (tag, code, &th.name, font.size.to_bits()).hash(&mut h);
+    let key = h.finish();
+    let job = jobs
+        .borrow_mut()
+        .entry(key)
+        .or_insert_with(|| {
+            let syntax = ss.find_syntax_by_token(tag.split([' ', ',', '{']).next().unwrap_or(tag)).unwrap_or_else(|| ss.find_syntax_plain_text());
+            let fg = th.settings.foreground.map_or(Color32::GRAY, col);
+            let mut hl = syntect::easy::HighlightLines::new(syntax, th);
+            let mut job = egui::text::LayoutJob::default();
+            for line in syntect::util::LinesWithEndings::from(code.trim_end_matches('\n')) {
+                match hl.highlight_line(line, ss) {
+                    Ok(r) => r.into_iter().for_each(|(st, t)| job.append(t, 0.0, egui::TextFormat::simple(font.clone(), col(st.foreground)))),
+                    Err(_) => job.append(line, 0.0, egui::TextFormat::simple(font.clone(), fg)),
+                }
+            }
+            job
+        })
+        .clone();
+    let bg = th.settings.background.map_or(Color32::from_gray(30), col);
+    egui::Frame::NONE.fill(bg).corner_radius(6).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ScrollArea::horizontal().id_salt(("mdcode", key)).show(ui, |ui| ui.add(egui::Label::new(job).extend()));
+    });
+}
+
 fn is_markdown(lang: &str) -> bool {
     lang.to_lowercase().starts_with("markdown")
 }
@@ -3861,6 +3978,12 @@ mod tests {
     fn hex_rows() {
         assert_eq!(hex_row(b"Hello\n\x00\xffABCDEFGH"), ("48 65 6C 6C 6F 0A 00 FF  41 42 43 44 45 46 47 48".into(), "Hello...ABCDEFGH".into()));
         assert_eq!(hex_row(b"a"), ("61".into(), "a".into()));
+    }
+
+    #[test]
+    fn markdown_fence_tags() {
+        let md = "# T\n```rust\nfn a() {}\n```\n  ~~~py title=x\nprint()\n~~~\n```\nplain\n```\n";
+        assert_eq!(fence_tags(md), ["py", "py title=x", "rust"]);
     }
 
     #[test]
@@ -4104,9 +4227,16 @@ mod tests {
         d.buf.set_text("Helo world\nfine line\nan errror", Sel::default());
         frame(&mut app);
         assert_eq!(app.doc().view.spell, [(0, 4), (24, 30)]);
+        app.cfg.spell_code = false;
         app.doc_mut().lang = "Rust".into();
         frame(&mut app);
         assert!(app.doc().view.spell.is_empty());
+        // Dans du code : le commentaire et la chaîne, pas les identifiants.
+        app.cfg.spell_code = true;
+        app.doc_mut().buf.set_text("// a commnet about fooBar\nlet wrnog = \"a strng\";", Sel::default());
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(app.doc().view.spell, [(5, 12), (41, 46)]);
         app.doc_mut().lang = "Plain Text".into();
         app.cfg.spell = "off".into();
         frame(&mut app);

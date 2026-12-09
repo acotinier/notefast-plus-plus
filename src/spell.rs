@@ -76,6 +76,16 @@ impl Speller {
     }
 }
 
+/// Dans du code, un « mot » souligné qui est en fait un identifiant, un chemin, une adresse… :
+/// `token` est le morceau sans espace qui le contient.
+pub fn looks_like_code(token: &str) -> bool {
+    // Un point au début (« .svn ») est du code ; à la fin, c'est la phrase.
+    let t = token.trim_start_matches(|c: char| "(\"'«".contains(c)).trim_end_matches(|c: char| ",.;:!?)\"'»".contains(c));
+    let camel = t.chars().zip(t.chars().skip(1)).any(|(a, b)| a.is_lowercase() && b.is_uppercase());
+    let caps = t.chars().filter(|c| c.is_alphabetic()).count() > 1 && !t.chars().any(char::is_lowercase);
+    camel || caps || t.contains(|c: char| c.is_ascii_digit() || "_/\\.:@#$%{}<>=()[]&|*+~^`".contains(c))
+}
+
 /// Langages où l'on vérifie tout le texte (pas le code).
 pub fn is_prose(lang: &str) -> bool {
     let l = lang.to_lowercase();
@@ -93,5 +103,15 @@ mod tests {
         assert_eq!(s.errors("This is a sentnce with érrorz."), [(10, 17), (23, 29)]);
         assert!(s.suggest("sentnce").iter().any(|w| w == "sentence"));
         assert!(Speller::new("xx-XX").is_none());
+    }
+
+    #[test]
+    fn code_tokens_are_skipped() {
+        for t in ["camelCase", "snake_case", "src/tree.rs", "HTTP", "x2", "https://a.b", "{name}:", ".svn"] {
+            assert!(looks_like_code(t), "{t}");
+        }
+        for t in ["sentnce", "Bonjour,", "(word)", "l'arbre"] {
+            assert!(!looks_like_code(t), "{t}");
+        }
     }
 }

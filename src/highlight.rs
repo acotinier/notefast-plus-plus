@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use syntect::highlighting::{FontStyle, HighlightIterator, HighlightState, Highlighter, Theme};
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::easy::ScopeRegionIterator;
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 const STEP: usize = 64;
 const MAX_CACHE: usize = 20_000;
@@ -215,6 +216,48 @@ impl Hl {
     }
 
     /// Part du fichier déjà parcourue par le thread (1.0 = coloration exacte partout).
+/// Commentaires et chaînes des lignes `l0..=l1`, en caractères depuis le début du texte : ce
+    /// que vérifie le correcteur dans du code. Analyse depuis le point de reprise le plus proche.
+    pub fn prose_ranges(&self, rope: &Rope, l0: usize, l1: usize) -> Vec<(usize, usize)> {
+        if self.plain {
+            return vec![];
+        }
+        let (mut state, start) = {
+            let sh = self.shared.lock().unwrap();
+            match sh.checkpoints.len() {
+                0 => (fresh(&self.ps, &self.theme, &self.syntax), if l0 <= 4 * STEP { 0 } else { l0 }),
+                n => {
+                    let k = (l0 / STEP).min(n - 1);
+                    (sh.checkpoints[k].clone(), k * STEP)
+                }
+            }
+        };
+        let (comment, string) = (Scope::new("comment").unwrap(), Scope::new("string").unwrap());
+        let regexp = Scope::new("string.regexp").unwrap();
+        let mut stack = state.1.path.clone();
+        let mut out: Vec<(usize, usize)> = vec![];
+        let mut buf = String::new();
+        for l in start..=l1.min(rope.len_lines().saturating_sub(1)) {
+            buf.clear();
+            buf.extend(rope.line(l).chunks());
+            let ops = state.0.parse_line(&buf, &self.ps).unwrap_or_default();
+            let mut at = rope.line_to_char(l);
+            for (text, op) in ScopeRegionIterator::new(&ops, &buf) {
+                let _ = stack.apply(op);
+                let n = text.chars().count();
+                let prose = stack.as_slice().iter().any(|s| (comment.is_prefix_of(*s) || string.is_prefix_of(*s)) && !regexp.is_prefix_of(*s));
+                if l >= l0 && prose && n > 0 {
+                    match out.last_mut() {
+                        Some(last) if last.1 == at => last.1 = at + n,
+                        _ => out.push((at, at + n)),
+                    }
+                }
+                at += n;
+            }
+        }
+        out
+    }
+
     pub fn progress(&self, total_lines: usize) -> f32 {
         if self.plain { 1.0 } else { ((self.seen_checkpoints * STEP) as f32 / total_lines.max(1) as f32).min(1.0) }
     }

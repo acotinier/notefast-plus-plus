@@ -196,6 +196,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Afficher dans l'autre vue", "Show in Other View"),
     ("Liste des fonctions", "Function List"),
     ("Compléter le mot", "Complete Word"),
+    ("Commentaires et chaînes du code", "Comments and strings in code"),
     ("Vue hexadécimale", "Hex View"),
     ("fichier sur le disque", "file on disk"),
     ("texte non enregistré, encodé comme à l'enregistrement", "unsaved text, encoded as it would be saved"),

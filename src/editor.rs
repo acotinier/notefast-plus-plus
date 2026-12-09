@@ -355,6 +355,12 @@ impl View {
         self.line_of_row(self.scroll_y.max(0.0) as usize).0
     }
 
+    /// Position du défilement, de 0 (haut) à 1 (bas) : l'aperçu Markdown suit l'éditeur.
+    pub fn scroll_frac(&self) -> f32 {
+        let max = self.total_rows().saturating_sub(self.rows_visible);
+        if max == 0 { 0.0 } else { (self.scroll_y / max as f64).clamp(0.0, 1.0) as f32 }
+    }
+
     pub fn set_top_line(&mut self, l: usize) {
         if !self.mapped() || self.prefix_ok {
             // Même limite que l'affichage, pour que `top_line` rende ensuite cette ligne.
