@@ -9,11 +9,13 @@ mod doc;
 mod editor;
 mod grep;
 mod highlight;
+mod i18n;
 mod ops;
 mod single;
 mod theme;
 
 use buffer::Sel;
+use i18n::t;
 use doc::{Document, Encoding, Eol};
 use eframe::egui::{
     self, Button, CentralPanel, Color32, FontId, Id, Key, KeyboardShortcut, Modifiers, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, ViewportCommand, pos2, vec2,
@@ -61,63 +63,63 @@ impl Cmd {
     fn label(self) -> &'static str {
         use Cmd::*;
         match self {
-            New => "Nouveau",
-            Open => "Ouvrir…",
-            Save => "Enregistrer",
-            SaveAs => "Enregistrer sous…",
-            SaveAll => "Tout enregistrer",
-            Reload => "Recharger depuis le disque",
-            Close => "Fermer",
-            CloseAll => "Tout fermer",
-            ReopenClosed => "Rouvrir le dernier fermé",
-            NextTab => "Onglet suivant",
-            PrevTab => "Onglet précédent",
-            Find => "Rechercher…",
-            Replace => "Remplacer…",
-            FindInFiles => "Rechercher dans les fichiers…",
-            FindNext => "Rechercher le suivant",
-            FindPrev => "Rechercher le précédent",
-            GoTo => "Aller à la ligne…",
-            GoAnything => "Aller à un fichier ouvert ou récent…",
-            Undo => "Annuler",
-            Redo => "Rétablir",
-            SelectAll => "Tout sélectionner",
-            Duplicate => "Dupliquer la ligne",
-            DeleteLine => "Supprimer la ligne",
-            MoveUp => "Monter la ligne",
-            MoveDown => "Descendre la ligne",
-            Comment => "Commenter / décommenter",
-            Upper => "MAJUSCULES",
-            Lower => "minuscules",
-            TitleCase => "Majuscule En Début De Mot",
-            InvertCase => "iNVERSER lA cASSE",
-            TrimTrailing => "Supprimer les espaces de fin",
-            Lines(op) => op.label(),
-            ZoomIn => "Zoom +",
-            ZoomOut => "Zoom -",
-            ZoomReset => "Zoom par défaut",
-            ToggleWrap => "Retour automatique à la ligne",
-            ToggleLineNumbers => "Numéros de ligne",
-            ToggleAutoClose => "Fermeture automatique des parenthèses et guillemets",
-            SelectNext => "Ajouter l'occurrence suivante à la sélection",
-            SelectAllOcc => "Sélectionner toutes les occurrences",
-            CursorUp => "Ajouter un curseur au-dessus",
-            CursorDown => "Ajouter un curseur en dessous",
-            ToggleMark => "Poser / retirer un signet",
-            NextMark => "Signet suivant",
-            PrevMark => "Signet précédent",
-            ClearMarks => "Effacer tous les signets",
-            Fold => "Plier le bloc",
-            Unfold => "Déplier le bloc",
-            FoldAll => "Tout plier",
-            UnfoldAll => "Tout déplier",
-            Split => "Vue scindée (deux onglets côte à côte)",
-            OtherView => "Aller à l'autre vue",
-            MacroRecord => "Macro : démarrer / arrêter l'enregistrement",
-            MacroPlay => "Macro : rejouer",
-            MacroPlayToEnd => "Macro : rejouer jusqu'à la fin du fichier",
-            Palette => "Palette de commandes…",
-            Escape => "Fermer le dialogue",
+            New => t("Nouveau"),
+            Open => t("Ouvrir…"),
+            Save => t("Enregistrer"),
+            SaveAs => t("Enregistrer sous…"),
+            SaveAll => t("Tout enregistrer"),
+            Reload => t("Recharger depuis le disque"),
+            Close => t("Fermer"),
+            CloseAll => t("Tout fermer"),
+            ReopenClosed => t("Rouvrir le dernier fermé"),
+            NextTab => t("Onglet suivant"),
+            PrevTab => t("Onglet précédent"),
+            Find => t("Rechercher…"),
+            Replace => t("Remplacer…"),
+            FindInFiles => t("Rechercher dans les fichiers…"),
+            FindNext => t("Rechercher le suivant"),
+            FindPrev => t("Rechercher le précédent"),
+            GoTo => t("Aller à la ligne…"),
+            GoAnything => t("Aller à un fichier ouvert ou récent…"),
+            Undo => t("Annuler"),
+            Redo => t("Rétablir"),
+            SelectAll => t("Tout sélectionner"),
+            Duplicate => t("Dupliquer la ligne"),
+            DeleteLine => t("Supprimer la ligne"),
+            MoveUp => t("Monter la ligne"),
+            MoveDown => t("Descendre la ligne"),
+            Comment => t("Commenter / décommenter"),
+            Upper => t("MAJUSCULES"),
+            Lower => t("minuscules"),
+            TitleCase => t("Majuscule En Début De Mot"),
+            InvertCase => t("iNVERSER lA cASSE"),
+            TrimTrailing => t("Supprimer les espaces de fin"),
+            Lines(op) => t(op.label()),
+            ZoomIn => t("Zoom +"),
+            ZoomOut => t("Zoom -"),
+            ZoomReset => t("Zoom par défaut"),
+            ToggleWrap => t("Retour automatique à la ligne"),
+            ToggleLineNumbers => t("Numéros de ligne"),
+            ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
+            SelectNext => t("Ajouter l'occurrence suivante à la sélection"),
+            SelectAllOcc => t("Sélectionner toutes les occurrences"),
+            CursorUp => t("Ajouter un curseur au-dessus"),
+            CursorDown => t("Ajouter un curseur en dessous"),
+            ToggleMark => t("Poser / retirer un signet"),
+            NextMark => t("Signet suivant"),
+            PrevMark => t("Signet précédent"),
+            ClearMarks => t("Effacer tous les signets"),
+            Fold => t("Plier le bloc"),
+            Unfold => t("Déplier le bloc"),
+            FoldAll => t("Tout plier"),
+            UnfoldAll => t("Tout déplier"),
+            Split => t("Vue scindée (deux onglets côte à côte)"),
+            OtherView => t("Aller à l'autre vue"),
+            MacroRecord => t("Macro : démarrer / arrêter l'enregistrement"),
+            MacroPlay => t("Macro : rejouer"),
+            MacroPlayToEnd => t("Macro : rejouer jusqu'à la fin du fichier"),
+            Palette => t("Palette de commandes…"),
+            Escape => t("Fermer le dialogue"),
         }
     }
 }
@@ -192,11 +194,13 @@ struct Config {
     line_numbers: bool,
     theme: String,
     auto_close: bool,
+    /// "fr", "en" ou "" (langue de Windows).
+    ui_lang: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new() }
     }
 }
 
@@ -381,6 +385,7 @@ impl App {
     fn with_ctx(ctx: &egui::Context, start: single::Start, args: Vec<PathBuf>) -> Self {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let cfg: Config = std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        i18n::set(&cfg.ui_lang);
         // two-face : jeu de syntaxes de `bat` (TOML, TypeScript, PowerShell, INI, Dockerfile…).
         let syntaxes = two_face::syntax::extra_newlines();
         let mut langs: Vec<String> = syntaxes.syntaxes().iter().map(|s| s.name.clone()).collect();
@@ -548,13 +553,13 @@ impl App {
                 let d = &mut self.docs[i];
                 d.mtime = None; // on ne prévient qu'une fois
                 d.buf.mark_dirty();
-                self.status = format!("« {} » a été supprimé ou déplacé par un autre programme", d.title());
+                self.status = tf!("« {} » a été supprimé ou déplacé par un autre programme", "“{}” was deleted or moved by another program", d.title());
                 continue;
             }
             let reload = !self.docs[i].dirty() || {
                 self.active = i;
-                let msg = format!("« {} » a été modifié par un autre programme.\n\nRecharger ? Vos modifications seront remplacées (Ctrl+Z pour revenir).", p.display());
-                ask("Fichier modifié", &msg, MessageButtons::YesNo) == MessageDialogResult::Yes
+                let msg = tf!("« {} » a été modifié par un autre programme.\n\nRecharger ? Vos modifications seront remplacées (Ctrl+Z pour revenir).", "“{}” was changed by another program.\n\nReload it? Your changes will be replaced (Ctrl+Z to undo).", p.display());
+                ask(t("Fichier modifié"), &msg, MessageButtons::YesNo) == MessageDialogResult::Yes
             };
             let d = &mut self.docs[i];
             if !reload {
@@ -562,8 +567,8 @@ impl App {
                 continue;
             }
             self.status = match d.reload() {
-                Ok(()) => format!("Rechargé : {} (modifié par un autre programme)", d.title()),
-                Err(e) => format!("Rechargement impossible : {e}"),
+                Ok(()) => tf!("Rechargé : {} (modifié par un autre programme)", "Reloaded: {} (changed by another program)", d.title()),
+                Err(e) => tf!("Rechargement impossible : {e}", "Could not reload: {e}"),
             };
         }
     }
@@ -623,7 +628,7 @@ impl App {
                 }
                 self.add_recent(&p);
             }
-            Err(e) => self.status = format!("Impossible d'ouvrir {} : {e}", p.display()),
+            Err(e) => self.status = tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", p.display()),
         }
     }
 
@@ -649,11 +654,11 @@ impl App {
                     self.docs[i].lang = self.detect_lang(&path, &self.docs[i].buf.line_text(0));
                 }
                 self.add_recent(&path);
-                self.status = format!("Enregistré : {}", path.display());
+                self.status = tf!("Enregistré : {}", "Saved: {}", path.display());
                 true
             }
             Err(e) => {
-                ask("Erreur d'enregistrement", &e, MessageButtons::Ok);
+                ask(t("Erreur d'enregistrement"), &e, MessageButtons::Ok);
                 false
             }
         }
@@ -665,7 +670,7 @@ impl App {
             return true;
         }
         self.active = i;
-        let msg = format!("Enregistrer les modifications de « {} » ?", self.docs[i].title());
+        let msg = tf!("Enregistrer les modifications de « {} » ?", "Save changes to “{}”?", self.docs[i].title());
         match ask("Notefast++", &msg, MessageButtons::YesNoCancel) {
             MessageDialogResult::Yes => self.save(i, false),
             MessageDialogResult::No => true,
@@ -703,7 +708,7 @@ impl App {
             return None;
         }
         let o = ops::SearchOpts { case: self.find.case, word: self.find.word, regex: self.find.regex };
-        ops::build_regex(&self.find.what, &o).map_err(|e| self.status = format!("Regex invalide : {e}")).ok()
+        ops::build_regex(&self.find.what, &o).map_err(|e| self.status = tf!("Regex invalide : {e}", "Invalid regex: {e}")).ok()
     }
 
     fn find_act(&mut self, ctx: &egui::Context, act: FindAct) {
@@ -727,24 +732,24 @@ impl App {
                         d.view.scroll_to_caret = true;
                         self.status.clear();
                     }
-                    None => self.status = format!("Introuvable : « {} »", self.find.what),
+                    None => self.status = tf!("Introuvable : « {} »", "Not found: “{}”", self.find.what),
                 }
             }
             FindAct::Count => {
                 let n = re.find_iter(&d.search_text()).count();
-                self.status = format!("{n} occurrence(s)");
+                self.status = tf!("{n} occurrence(s)", "{n} match(es)");
             }
             FindAct::SelectAll => {
                 let text = d.search_text();
                 let n = select_matches(d, re.find_iter(&text).map(|m| (m.start(), m.end())));
-                self.status = format!("{n} occurrence(s) sélectionnée(s)");
+                self.status = tf!("{n} occurrence(s) sélectionnée(s)", "{n} match(es) selected");
                 self.focus_editor(ctx);
             }
             FindAct::ListAll => {
                 let hits = grep::hits_in(&d.search_text(), &re);
                 let (uid, name) = (d.uid, d.title());
                 let what = self.find.what.clone();
-                self.new_results(format!("« {what} » dans {name}"));
+                self.new_results(tf!("« {what} » dans {name}", "“{what}” in {name}"));
                 let r = &mut self.results;
                 r.files = usize::from(!hits.is_empty());
                 r.hits = hits.len();
@@ -755,10 +760,10 @@ impl App {
             FindAct::InFiles => {
                 let dir = PathBuf::from(self.find.dir.trim());
                 if !dir.is_dir() {
-                    self.status = format!("Dossier introuvable : {}", dir.display());
+                    self.status = tf!("Dossier introuvable : {}", "Folder not found: {}", dir.display());
                     return;
                 }
-                self.new_results(format!("« {} » dans {}", self.find.what, dir.display()));
+                self.new_results(tf!("« {} » dans {}", "“{}” in {}", self.find.what, dir.display()));
                 let wake = ctx.clone();
                 let cancel = self.results.cancel.clone();
                 self.results.rx = Some(grep::start(dir, self.find.filters.clone(), re, cancel, move || wake.request_repaint()));
@@ -787,7 +792,7 @@ impl App {
                         total += n;
                     }
                 }
-                self.status = format!("{total} occurrence(s) remplacée(s)");
+                self.status = tf!("{total} occurrence(s) remplacée(s)", "{total} match(es) replaced");
             }
         }
     }
@@ -796,7 +801,7 @@ impl App {
     /// n'avance plus, pour ne jamais boucler indéfiniment).
     fn play_macro(&mut self, ctx: &egui::Context, to_end: bool) {
         if self.recording.is_some() || self.macro_steps.is_empty() {
-            self.status = "Aucune macro : Ctrl+Maj+R pour en enregistrer une".into();
+            self.status = t("Aucune macro : Ctrl+Maj+R pour en enregistrer une").into();
             return;
         }
         let steps = self.macro_steps.clone();
@@ -820,7 +825,7 @@ impl App {
             }
         }
         if to_end {
-            self.status = format!("Macro rejouée {runs} fois");
+            self.status = tf!("Macro rejouée {runs} fois", "Macro played {runs} time(s)");
         }
         self.doc_mut().view.scroll_to_caret = true;
     }
@@ -836,7 +841,7 @@ impl App {
         match loc {
             Loc::Doc(uid) => match self.docs.iter().position(|d| d.uid == uid) {
                 Some(i) => self.active = i,
-                None => return self.status = "Cet onglet a été fermé".into(),
+                None => return self.status = t("Cet onglet a été fermé").into(),
             },
             Loc::File(p) => {
                 self.open_path(&p);
@@ -865,10 +870,10 @@ impl App {
         let r = &mut self.results;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&r.title).strong());
-            let found = format!("{} ligne{} dans {} fichier{}", r.hits, if r.hits > 1 { "s" } else { "" }, r.files, if r.files > 1 { "s" } else { "" });
+            let found = tf!("{} ligne{} dans {} fichier{}", "{} line{} in {} file{}", r.hits, if r.hits > 1 { "s" } else { "" }, r.files, if r.files > 1 { "s" } else { "" });
             match r.scanned {
-                Some(_) if r.truncated => ui.label(RichText::new(format!("{found} — résultats tronqués, précisez la recherche")).color(pal.dirty)),
-                Some(n) => ui.label(RichText::new(format!("{found} (sur {n})")).weak()),
+                Some(_) if r.truncated => ui.label(RichText::new(tf!("{found} — résultats tronqués, précisez la recherche", "{found} — results truncated, narrow the search")).color(pal.dirty)),
+                Some(n) => ui.label(RichText::new(tf!("{found} (sur {n})", "{found} ({n} files searched)")).weak()),
                 None => {
                     ui.spinner();
                     ui.label(RichText::new(found).weak())
@@ -879,7 +884,7 @@ impl App {
                     r.open = false;
                     r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                if r.scanned.is_none() && ui.button("Arrêter").clicked() {
+                if r.scanned.is_none() && ui.button(t("Arrêter")).clicked() {
                     r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             });
@@ -973,11 +978,11 @@ impl App {
             Cmd::Reload => {
                 let d = self.doc();
                 if d.path.is_some() {
-                    if d.dirty() && ask("Recharger", "Remplacer vos modifications par le contenu du disque ? (Ctrl+Z pour revenir)", MessageButtons::YesNo) != MessageDialogResult::Yes {
+                    if d.dirty() && ask(t("Recharger"), t("Remplacer vos modifications par le contenu du disque ? (Ctrl+Z pour revenir)"), MessageButtons::YesNo) != MessageDialogResult::Yes {
                         return;
                     }
                     if let Err(e) = self.doc_mut().reload() {
-                        self.status = format!("Rechargement impossible : {e}");
+                        self.status = tf!("Rechargement impossible : {e}", "Could not reload: {e}");
                     }
                 }
             }
@@ -1037,7 +1042,7 @@ impl App {
             Cmd::MoveDown => self.lines_op(ctx, |s, sel| ops::move_lines(s, sel, false)),
             Cmd::Comment => match comment_prefix(&self.doc().lang) {
                 Some(p) => self.lines_op(ctx, |s, sel| ops::toggle_comment(s, sel, p)),
-                None => self.status = format!("Pas de commentaire ligne connu pour « {} »", self.doc().lang),
+                None => self.status = tf!("Pas de commentaire ligne connu pour « {} »", "No known line comment for “{}”", self.doc().lang),
             },
             Cmd::Upper => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, str::to_uppercase)),
             Cmd::Lower => self.lines_op(ctx, |s, sel| ops::map_selection(s, sel, str::to_lowercase)),
@@ -1066,12 +1071,12 @@ impl App {
             }
             Cmd::MacroRecord => match self.recording.take() {
                 Some(steps) => {
-                    self.status = format!("Macro enregistrée ({} étapes) : Ctrl+R pour la rejouer", steps.len());
+                    self.status = tf!("Macro enregistrée ({} étapes) : Ctrl+R pour la rejouer", "Macro recorded ({} steps): Ctrl+R to play it", steps.len());
                     self.macro_steps = steps;
                 }
                 None => {
                     self.recording = Some(vec![]);
-                    self.status = "Enregistrement de la macro… (Ctrl+Maj+R pour arrêter)".into();
+                    self.status = t("Enregistrement de la macro… (Ctrl+Maj+R pour arrêter)").into();
                     self.focus_editor(ctx);
                 }
             },
@@ -1131,7 +1136,7 @@ impl App {
                     let needle = d.buf.slice(a, b);
                     let text = d.search_text();
                     let n = select_matches(d, text.match_indices(needle.as_str()).map(|(i, m)| (i, i + m.len())));
-                    self.status = format!("{n} occurrence(s) sélectionnée(s)");
+                    self.status = tf!("{n} occurrence(s) sélectionnée(s)", "{n} match(es) selected");
                 }
                 self.focus_editor(ctx);
             }
@@ -1160,7 +1165,7 @@ impl App {
                         d.buf.sel = Sel::caret(p);
                         d.view.scroll_to_caret = true;
                     }
-                    None => self.status = "Aucun signet (Ctrl+F2 pour en poser un)".into(),
+                    None => self.status = t("Aucun signet (Ctrl+F2 pour en poser un)").into(),
                 }
             }
             Cmd::ClearMarks => self.doc_mut().view.marks.clear(),
@@ -1223,10 +1228,10 @@ impl App {
             }
         };
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Fichier", |ui| {
+            ui.menu_button(t("Fichier"), |ui| {
                 item(ui, Cmd::New, cmds);
                 item(ui, Cmd::Open, cmds);
-                ui.menu_button("Fichiers récents", |ui| {
+                ui.menu_button(t("Fichiers récents"), |ui| {
                     let mut open = None;
                     for p in &self.cfg.recent {
                         if ui.button(p.display().to_string()).clicked() {
@@ -1234,8 +1239,8 @@ impl App {
                         }
                     }
                     if self.cfg.recent.is_empty() {
-                        ui.label("(aucun)");
-                    } else if ui.button("Vider la liste").clicked() {
+                        ui.label(t("(aucun)"));
+                    } else if ui.button(t("Vider la liste")).clicked() {
                         self.cfg.recent.clear();
                     }
                     if let Some(p) = open {
@@ -1252,11 +1257,11 @@ impl App {
                 item(ui, Cmd::Close, cmds);
                 item(ui, Cmd::CloseAll, cmds);
                 ui.separator();
-                if ui.add(Button::new("Quitter").shortcut_text("Alt+F4")).clicked() {
+                if ui.add(Button::new(t("Quitter")).shortcut_text("Alt+F4")).clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Édition", |ui| {
+            ui.menu_button(t("Édition"), |ui| {
                 item(ui, Cmd::Undo, cmds);
                 item(ui, Cmd::Redo, cmds);
                 item(ui, Cmd::SelectAll, cmds);
@@ -1272,26 +1277,28 @@ impl App {
                         item(ui, c, cmds);
                     }
                 });
-                ui.menu_button("Multi-curseur", |ui| {
+                ui.menu_button(t("Multi-curseur"), |ui| {
                     for c in [Cmd::SelectNext, Cmd::SelectAllOcc, Cmd::CursorUp, Cmd::CursorDown] {
                         item(ui, c, cmds);
                     }
                     ui.separator();
-                    ui.label(RichText::new("Ctrl+clic : ajouter un curseur\nAlt+glisser ou Alt+Maj+flèches : sélection en colonne\nÉchap : revenir à un seul curseur").small().weak());
+                    ui.label(RichText::new(t("Ctrl+clic : ajouter un curseur
+Alt+glisser ou Alt+Maj+flèches : sélection en colonne
+Échap : revenir à un seul curseur")).small().weak());
                 });
-                ui.menu_button("Casse", |ui| {
+                ui.menu_button(t("Casse"), |ui| {
                     for c in [Cmd::Upper, Cmd::Lower, Cmd::TitleCase, Cmd::InvertCase] {
                         item(ui, c, cmds);
                     }
                 });
-                ui.menu_button("Lignes", |ui| {
+                ui.menu_button(t("Lignes"), |ui| {
                     for op in ops::LineOp::ALL {
                         item(ui, Cmd::Lines(op), cmds);
                     }
                     item(ui, Cmd::TrimTrailing, cmds);
                 });
                 ui.separator();
-                ui.menu_button("Conversion des fins de ligne", |ui| {
+                ui.menu_button(t("Conversion des fins de ligne"), |ui| {
                     let d = &mut self.docs[self.active];
                     for eol in Eol::ALL {
                         if ui.radio(d.eol == eol, eol.name()).clicked() && d.eol != eol {
@@ -1301,7 +1308,7 @@ impl App {
                     }
                 });
             });
-            ui.menu_button("Recherche", |ui| {
+            ui.menu_button(t("Recherche"), |ui| {
                 item(ui, Cmd::Find, cmds);
                 item(ui, Cmd::Replace, cmds);
                 item(ui, Cmd::FindInFiles, cmds);
@@ -1309,7 +1316,7 @@ impl App {
                 item(ui, Cmd::FindPrev, cmds);
                 item(ui, Cmd::GoTo, cmds);
                 item(ui, Cmd::GoAnything, cmds);
-                ui.menu_button("Signets", |ui| {
+                ui.menu_button(t("Signets"), |ui| {
                     for c in [Cmd::ToggleMark, Cmd::NextMark, Cmd::PrevMark, Cmd::ClearMarks] {
                         item(ui, c, cmds);
                     }
@@ -1317,22 +1324,22 @@ impl App {
                 ui.separator();
                 item(ui, Cmd::Palette, cmds);
             });
-            ui.menu_button("Affichage", |ui| {
+            ui.menu_button(t("Affichage"), |ui| {
                 let mut split = self.other.is_some();
-                if ui.checkbox(&mut split, "Vue scindée").on_hover_text(format_shortcut(CTRL, Key::Backslash)).changed() {
+                if ui.checkbox(&mut split, t("Vue scindée")).on_hover_text(format_shortcut(CTRL, Key::Backslash)).changed() {
                     cmds.push(Cmd::Split);
                 }
-                ui.checkbox(&mut self.cfg.wrap, "Retour automatique à la ligne");
-                ui.checkbox(&mut self.cfg.line_numbers, "Numéros de ligne");
-                ui.menu_button("Pliage", |ui| {
+                ui.checkbox(&mut self.cfg.wrap, t("Retour automatique à la ligne"));
+                ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
+                ui.menu_button(t("Pliage"), |ui| {
                     for c in [Cmd::Fold, Cmd::Unfold, Cmd::FoldAll, Cmd::UnfoldAll] {
                         item(ui, c, cmds);
                     }
                 });
-                ui.menu_button("Thème", |ui| {
+                ui.menu_button(t("Thème"), |ui| {
                     for (i, (name, _)) in theme::THEMES.iter().enumerate() {
                         if i == 0 || i == theme::FIRST_LIGHT {
-                            ui.label(RichText::new(if i == 0 { "Sombres" } else { "Clairs" }).small().weak());
+                            ui.label(RichText::new(if i == 0 { t("Sombres") } else { t("Clairs") }).small().weak());
                         }
                         if ui.radio(self.cfg.theme == *name, *name).clicked() {
                             self.cfg.theme = (*name).into();
@@ -1344,14 +1351,22 @@ impl App {
                 item(ui, Cmd::ZoomOut, cmds);
                 item(ui, Cmd::ZoomReset, cmds);
             });
-            ui.menu_button("Paramètres", |ui| {
+            ui.menu_button(t("Paramètres"), |ui| {
                 ui.checkbox(&mut self.cfg.auto_close, Cmd::ToggleAutoClose.label());
-                ui.checkbox(&mut self.cfg.hot_exit, "Mémoriser les documents non enregistrés")
+                ui.menu_button(t("Langue de l'interface"), |ui| {
+                    for (code, name) in [("", t("Automatique")), ("fr", "Français"), ("en", "English")] {
+                        if ui.radio(self.cfg.ui_lang == code, name).clicked() {
+                            self.cfg.ui_lang = code.into();
+                            i18n::set(code);
+                        }
+                    }
+                });
+                ui.checkbox(&mut self.cfg.hot_exit, t("Mémoriser les documents non enregistrés"))
                     .on_hover_text("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage.");
             });
-            ui.menu_button("Encodage", |ui| {
+            ui.menu_button(t("Encodage"), |ui| {
                 let d = &mut self.docs[self.active];
-                ui.label(RichText::new("Convertir en :").weak());
+                ui.label(RichText::new(t("Convertir en :")).weak());
                 for enc in Encoding::ALL {
                     if ui.radio(d.encoding == enc, enc.name()).clicked() && d.encoding != enc {
                         d.encoding = enc;
@@ -1359,7 +1374,7 @@ impl App {
                     }
                 }
             });
-            ui.menu_button("Langage", |ui| {
+            ui.menu_button(t("Langage"), |ui| {
                 let mut letter = None;
                 let langs = &self.langs;
                 let current = &mut self.docs[self.active].lang;
@@ -1457,7 +1472,7 @@ impl App {
         let col = editor::dcol_of(&b.line_text(line), b.sel.head - b.line_start(line)) + 1;
         let sel_lines = b.line_of(sb) - b.line_of(sa) + 1;
         let n = b.rope.len_lines();
-        let size = format!("{n} ligne{} · {}", if n > 1 { "s" } else { "" }, human_size(b.rope.len_bytes()));
+        let size = tf!("{n} ligne{} · {}", "{n} line{} · {}", if n > 1 { "s" } else { "" }, human_size(b.rope.len_bytes()));
         let b_lines = b.rope.len_lines();
         let cursors = b.extra.len() + 1;
         let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
@@ -1470,9 +1485,9 @@ impl App {
             }
             ui.label(weak(format!("Ln {}, Col {}", line + 1, col)));
             if cursors > 1 {
-                ui.label(weak(format!("{cursors} curseurs")));
+                ui.label(weak(tf!("{cursors} curseurs", "{cursors} cursors")));
             } else if sb > sa {
-                ui.label(weak(format!("{} sélectionné(s), {sel_lines} ligne(s)", sb - sa)));
+                ui.label(weak(tf!("{} sélectionné(s), {sel_lines} ligne(s)", "{} selected, {sel_lines} line(s)", sb - sa)));
             }
             ui.label(weak(size));
             // Seulement sur les gros fichiers : ailleurs la coloration finit en quelques ms (pas de clignotement).
@@ -1570,10 +1585,10 @@ impl App {
         let q = self.palette.query.trim();
         if self.palette.files {
             if let Some(n) = q.strip_prefix(':').and_then(|n| n.trim().parse::<usize>().ok()) {
-                return vec![(format!("Aller à la ligne {n}"), String::new(), PalItem::Line(n))];
+                return vec![(tf!("Aller à la ligne {n}", "Go to line {n}"), String::new(), PalItem::Line(n))];
             }
             let mut v: Vec<_> = self.docs.iter().enumerate().map(|(i, d)| {
-                let hint = d.path.as_ref().map_or_else(|| "non enregistré".into(), |p| p.display().to_string());
+                let hint = d.path.as_ref().map_or_else(|| t("non enregistré").into(), |p| p.display().to_string());
                 (d.title(), hint, PalItem::Tab(i))
             }).collect();
             for p in self.cfg.recent.iter().filter(|p| !self.docs.iter().any(|d| d.path.as_ref() == Some(*p))) {
@@ -1584,8 +1599,8 @@ impl App {
         }
         let ctx_sc = |c: Cmd| SHORTCUTS.iter().find(|s| s.2 == c).map(|&(m, k, _)| format_shortcut(m, k)).unwrap_or_default();
         let mut v: Vec<_> = Cmd::all().into_iter().map(|c| (c.label().to_string(), ctx_sc(c), PalItem::Cmd(c))).collect();
-        v.extend(theme::THEMES.iter().map(|(n, _)| (format!("Thème : {n}"), String::new(), PalItem::Theme(n))));
-        v.extend(self.langs.iter().map(|l| (format!("Langage : {l}"), String::new(), PalItem::Lang(l.clone()))));
+        v.extend(theme::THEMES.iter().map(|(n, _)| (tf!("Thème : {n}", "Theme: {n}"), String::new(), PalItem::Theme(n))));
+        v.extend(self.langs.iter().map(|l| (tf!("Langage : {l}", "Language: {l}"), String::new(), PalItem::Lang(l.clone()))));
         v
     }
 
@@ -1609,7 +1624,7 @@ impl App {
                 let (down, up, enter) = ui.input_mut(|i| {
                     (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter))
                 });
-                let hint = if p.files { "Fichier ouvert ou récent…   (:123 pour aller à une ligne)" } else { "Commande, thème ou langage…" };
+                let hint = if p.files { t("Fichier ouvert ou récent…   (:123 pour aller à une ligne)") } else { t("Commande, thème ou langage…") };
                 let r = ui.add(TextEdit::singleline(&mut p.query).id(Id::unique("palette_q")).hint_text(hint).desired_width(f32::INFINITY).font(egui::TextStyle::Body).margin(vec2(8.0, 6.0)));
                 if std::mem::take(&mut p.focus) {
                     r.request_focus();
@@ -1642,7 +1657,7 @@ impl App {
                         }
                     }
                     if n == 0 {
-                        ui.label(RichText::new("Aucun résultat").color(pal.muted));
+                        ui.label(RichText::new(t("Aucun résultat")).color(pal.muted));
                     }
                 });
                 if enter {
@@ -1672,22 +1687,22 @@ impl App {
         self.palette_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
-        let title = if self.find.files { "Rechercher dans les fichiers" } else if self.find.replace { "Remplacer" } else { "Rechercher" };
+        let title = if self.find.files { t("Rechercher dans les fichiers") } else if self.find.replace { t("Remplacer") } else { t("Rechercher") };
         egui::Window::new(title).id(Id::unique("find")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             let f = &mut self.find;
             ui.horizontal(|ui| {
-                if ui.selectable_label(!f.replace && !f.files, "Rechercher").clicked() {
+                if ui.selectable_label(!f.replace && !f.files, t("Rechercher")).clicked() {
                     (f.replace, f.files) = (false, false);
                 }
-                if ui.selectable_label(f.replace && !f.files, "Remplacer").clicked() {
+                if ui.selectable_label(f.replace && !f.files, t("Remplacer")).clicked() {
                     (f.replace, f.files) = (true, false);
                 }
-                if ui.selectable_label(f.files, "Dans les fichiers").clicked() {
+                if ui.selectable_label(f.files, t("Dans les fichiers")).clicked() {
                     f.files = true;
                 }
             });
             egui::Grid::new("find_grid").num_columns(2).show(ui, |ui| {
-                ui.label("Rechercher :");
+                ui.label(t("Rechercher :"));
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 let r = ui.add(TextEdit::singleline(&mut f.what).id(Id::unique("find_what")).desired_width(260.0));
                 if std::mem::take(&mut f.focus) {
@@ -1699,7 +1714,7 @@ impl App {
                 }
                 ui.end_row();
                 if f.files {
-                    ui.label("Dossier :");
+                    ui.label(t("Dossier :"));
                     ui.horizontal(|ui| {
                         ui.add(TextEdit::singleline(&mut f.dir).desired_width(228.0));
                         if ui.button("…").on_hover_text("Choisir un dossier").clicked()
@@ -1709,53 +1724,53 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    ui.label("Fichiers :");
+                    ui.label(t("Fichiers :"));
                     ui.add(TextEdit::singleline(&mut f.filters).hint_text("tous   (ex. *.rs *.toml)").desired_width(260.0));
                     ui.end_row();
                 } else if f.replace {
-                    ui.label("Remplacer par :");
+                    ui.label(t("Remplacer par :"));
                     ui.add(TextEdit::singleline(&mut f.with).desired_width(260.0));
                     ui.end_row();
                 }
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut f.case, "Respecter la casse");
-                ui.checkbox(&mut f.word, "Mot entier");
-                ui.checkbox(&mut f.regex, "Expression régulière");
+                ui.checkbox(&mut f.case, t("Respecter la casse"));
+                ui.checkbox(&mut f.word, t("Mot entier"));
+                ui.checkbox(&mut f.regex, t("Expression régulière"));
             });
             if f.files {
                 ui.horizontal(|ui| {
-                    if ui.button("Tout rechercher").clicked() {
+                    if ui.button(t("Tout rechercher")).clicked() {
                         act = Some(FindAct::InFiles);
                     }
-                    ui.label(RichText::new(".git, target, node_modules… sont ignorés").weak());
+                    ui.label(RichText::new(t(".git, target, node_modules… sont ignorés")).weak());
                 });
             } else { ui.horizontal(|ui| {
-                if ui.button("◀ Précédent").clicked() {
+                if ui.button(t("◀ Précédent")).clicked() {
                     act = Some(FindAct::Prev);
                 }
-                if ui.button("Suivant ▶").clicked() {
+                if ui.button(t("Suivant ▶")).clicked() {
                     act = Some(FindAct::Next);
                 }
-                if ui.button("Compter").clicked() {
+                if ui.button(t("Compter")).clicked() {
                     act = Some(FindAct::Count);
                 }
-                if ui.button("Tout sélectionner").on_hover_text("Un curseur par occurrence (multi-curseur)").clicked() {
+                if ui.button(t("Tout sélectionner")).on_hover_text("Un curseur par occurrence (multi-curseur)").clicked() {
                     act = Some(FindAct::SelectAll);
                 }
-                if ui.button("Tout lister").on_hover_text("Lignes trouvées dans un panneau en bas").clicked() {
+                if ui.button(t("Tout lister")).on_hover_text("Lignes trouvées dans un panneau en bas").clicked() {
                     act = Some(FindAct::ListAll);
                 }
             }); }
             if f.replace && !f.files {
                 ui.horizontal(|ui| {
-                    if ui.button("Remplacer").clicked() {
+                    if ui.button(t("Remplacer")).clicked() {
                         act = Some(FindAct::Replace);
                     }
-                    if ui.button("Tout remplacer").clicked() {
+                    if ui.button(t("Tout remplacer")).clicked() {
                         act = Some(FindAct::ReplaceAll);
                     }
-                    if ui.button("Tout remplacer (tous les onglets)").clicked() {
+                    if ui.button(t("Tout remplacer (tous les onglets)")).clicked() {
                         act = Some(FindAct::ReplaceAllDocs);
                     }
                 });
@@ -1773,12 +1788,12 @@ impl App {
             let mut keep = true;
             let mut go = false;
             let total = self.doc().buf.rope.len_lines();
-            egui::Window::new("Aller à la ligne").collapsible(false).resizable(false).open(&mut keep).show(ctx, |ui| {
-                ui.label(format!("Ligne (1 - {total}) :"));
+            egui::Window::new(t("Aller à la ligne")).collapsible(false).resizable(false).open(&mut keep).show(ctx, |ui| {
+                ui.label(tf!("Ligne (1 - {total}) :", "Line (1 - {total}):"));
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 let r = ui.text_edit_singleline(&mut line);
                 r.request_focus();
-                go = enter || ui.button("Aller").clicked();
+                go = enter || ui.button(t("Aller")).clicked();
             });
             if go {
                 if let Ok(n) = line.trim().parse::<usize>() {
@@ -1943,16 +1958,16 @@ fn format_shortcut(m: Modifiers, k: Key) -> String {
         s += "Alt+";
     }
     if m.shift {
-        s += "Maj+";
+        s += if i18n::en() { "Shift+" } else { "Maj+" };
     }
     s + k.symbol_or_name()
 }
 
 fn human_size(n: usize) -> String {
     match n {
-        0..1024 => format!("{n} o"),
-        1024..1_048_576 => format!("{:.1} Ko", n as f64 / 1024.0),
-        _ => format!("{:.1} Mo", n as f64 / 1_048_576.0),
+        0..1024 => tf!("{n} o", "{n} B"),
+        1024..1_048_576 => tf!("{:.1} Ko", "{:.1} KB", n as f64 / 1024.0),
+        _ => tf!("{:.1} Mo", "{:.1} MB", n as f64 / 1_048_576.0),
     }
 }
 

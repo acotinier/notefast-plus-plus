@@ -44,6 +44,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - sort lines (A→Z, Z→A, case-insensitive, natural order);
   - remove duplicate or empty lines;
   - join lines, trim spaces, convert tabs ↔ spaces.
+- **English and French interface**, following the Windows language.
 - **Word wrap**, line numbers, zoom (`Ctrl+wheel`), current-line highlight and bracket matching.
 
 <p align="center">
@@ -138,7 +139,7 @@ These are planned but not done:
 - spell checking;
 - printing.
 
-The interface is in French for now.
+The interface is in English and French. It follows the Windows display language; change it in Settings → Interface Language.
 
 ## License
 

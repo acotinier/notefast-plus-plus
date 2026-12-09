@@ -1,0 +1,209 @@
+//! Interface en français ou en anglais. Le texte français du source sert de clé : `t("Fermer")`
+//! donne « Close » en anglais. Les messages formatés passent par `tf!` (deux modèles).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static EN: AtomicBool = AtomicBool::new(false);
+
+/// `pref` : "fr", "en" ou "" (langue de Windows).
+pub fn set(pref: &str) {
+    let en = match pref {
+        "fr" => false,
+        "en" => true,
+        _ => !system_is_french(),
+    };
+    EN.store(en, Ordering::Relaxed);
+}
+
+pub fn en() -> bool {
+    EN.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn system_is_french() -> bool {
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // Identifiant de langue principal : 0x0C = français.
+    (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == 0x0C
+}
+
+#[cfg(not(windows))]
+fn system_is_french() -> bool {
+    std::env::var("LANG").is_ok_and(|l| l.starts_with("fr"))
+}
+
+pub fn lookup(fr: &str) -> Option<&'static str> {
+    PAIRS.iter().find(|p| p.0 == fr).map(|p| p.1)
+}
+
+pub fn t(fr: &'static str) -> &'static str {
+    if en() { lookup(fr).unwrap_or(fr) } else { fr }
+}
+
+/// `format!` bilingue : `tf!("{n} lignes", "{n} lines", n = 3)`.
+#[macro_export]
+macro_rules! tf {
+    ($fr:literal, $en:literal $(, $a:expr)* $(,)?) => {
+        if $crate::i18n::en() { format!($en $(, $a)*) } else { format!($fr $(, $a)*) }
+    };
+}
+
+const PAIRS: &[(&str, &str)] = &[
+    ("Nouveau", "New"),
+    ("Ouvrir…", "Open…"),
+    ("Enregistrer", "Save"),
+    ("Enregistrer sous…", "Save As…"),
+    ("Tout enregistrer", "Save All"),
+    ("Recharger depuis le disque", "Reload from Disk"),
+    ("Fermer", "Close"),
+    ("Tout fermer", "Close All"),
+    ("Rouvrir le dernier fermé", "Reopen Closed Tab"),
+    ("Onglet suivant", "Next Tab"),
+    ("Onglet précédent", "Previous Tab"),
+    ("Rechercher…", "Find…"),
+    ("Remplacer…", "Replace…"),
+    ("Rechercher dans les fichiers…", "Find in Files…"),
+    ("Rechercher le suivant", "Find Next"),
+    ("Rechercher le précédent", "Find Previous"),
+    ("Aller à la ligne…", "Go to Line…"),
+    ("Aller à un fichier ouvert ou récent…", "Go to Open or Recent File…"),
+    ("Annuler", "Undo"),
+    ("Rétablir", "Redo"),
+    ("Tout sélectionner", "Select All"),
+    ("Dupliquer la ligne", "Duplicate Line"),
+    ("Supprimer la ligne", "Delete Line"),
+    ("Monter la ligne", "Move Line Up"),
+    ("Descendre la ligne", "Move Line Down"),
+    ("Commenter / décommenter", "Toggle Comment"),
+    ("MAJUSCULES", "UPPERCASE"),
+    ("minuscules", "lowercase"),
+    ("Majuscule En Début De Mot", "Title Case"),
+    ("iNVERSER lA cASSE", "iNVERT cASE"),
+    ("Supprimer les espaces de fin", "Trim Trailing Spaces"),
+    ("Zoom +", "Zoom In"),
+    ("Zoom -", "Zoom Out"),
+    ("Zoom par défaut", "Reset Zoom"),
+    ("Retour automatique à la ligne", "Word Wrap"),
+    ("Numéros de ligne", "Line Numbers"),
+    ("Fermeture automatique des parenthèses et guillemets", "Auto-Close Brackets and Quotes"),
+    ("Ajouter l'occurrence suivante à la sélection", "Add Next Occurrence to Selection"),
+    ("Sélectionner toutes les occurrences", "Select All Occurrences"),
+    ("Ajouter un curseur au-dessus", "Add Cursor Above"),
+    ("Ajouter un curseur en dessous", "Add Cursor Below"),
+    ("Poser / retirer un signet", "Toggle Bookmark"),
+    ("Signet suivant", "Next Bookmark"),
+    ("Signet précédent", "Previous Bookmark"),
+    ("Effacer tous les signets", "Clear All Bookmarks"),
+    ("Plier le bloc", "Fold Block"),
+    ("Déplier le bloc", "Unfold Block"),
+    ("Tout plier", "Fold All"),
+    ("Tout déplier", "Unfold All"),
+    ("Vue scindée (deux onglets côte à côte)", "Split View (Two Tabs Side by Side)"),
+    ("Aller à l'autre vue", "Go to Other View"),
+    ("Macro : démarrer / arrêter l'enregistrement", "Macro: Start / Stop Recording"),
+    ("Macro : rejouer", "Macro: Play"),
+    ("Macro : rejouer jusqu'à la fin du fichier", "Macro: Play to End of File"),
+    ("Palette de commandes…", "Command Palette…"),
+    ("Fermer le dialogue", "Close Dialog"),
+    ("Trier les lignes (A → Z)", "Sort Lines (A → Z)"),
+    ("Trier les lignes (Z → A)", "Sort Lines (Z → A)"),
+    ("Trier les lignes (sans tenir compte de la casse)", "Sort Lines (Case-Insensitive)"),
+    ("Trier les lignes (ordre naturel : 2 avant 10)", "Sort Lines (Natural Order: 2 before 10)"),
+    ("Supprimer les lignes en double", "Remove Duplicate Lines"),
+    ("Supprimer les lignes vides", "Remove Empty Lines"),
+    ("Inverser l'ordre des lignes", "Reverse Line Order"),
+    ("Joindre les lignes", "Join Lines"),
+    ("Tabulations → espaces", "Tabs → Spaces"),
+    ("Espaces de début → tabulations", "Leading Spaces → Tabs"),
+    ("Supprimer les espaces de début et de fin", "Trim Leading and Trailing Spaces"),
+    ("Fichier", "File"),
+    ("Fichiers récents", "Recent Files"),
+    ("(aucun)", "(none)"),
+    ("Vider la liste", "Clear List"),
+    ("Quitter", "Exit"),
+    ("Édition", "Edit"),
+    ("Multi-curseur", "Multi-Cursor"),
+    ("Ctrl+clic : ajouter un curseur\nAlt+glisser ou Alt+Maj+flèches : sélection en colonne\nÉchap : revenir à un seul curseur", "Ctrl+click: add a cursor\nAlt+drag or Alt+Shift+arrows: column selection\nEsc: back to a single cursor"),
+    ("Casse", "Case"),
+    ("Lignes", "Lines"),
+    ("Conversion des fins de ligne", "EOL Conversion"),
+    ("Recherche", "Search"),
+    ("Signets", "Bookmarks"),
+    ("Affichage", "View"),
+    ("Pliage", "Folding"),
+    ("Thème", "Theme"),
+    ("Sombres", "Dark"),
+    ("Clairs", "Light"),
+    ("Paramètres", "Settings"),
+    ("Mémoriser les documents non enregistrés", "Remember Unsaved Documents"),
+    ("Fermer sans confirmation : les onglets non enregistrés (même « new 1 ») sont restaurés au prochain lancement, et sauvegardés toutes les 5 s en cas de plantage.", "Close without asking: unsaved tabs (even “new 1”) come back at the next launch, and are backed up every 5 s in case of a crash."),
+    ("Encodage", "Encoding"),
+    ("Convertir en :", "Convert to:"),
+    ("Langage", "Language"),
+    ("Nouveau (Ctrl+N)", "New (Ctrl+N)"),
+    ("Enregistrement de macro : Ctrl+Maj+R pour arrêter", "Recording a macro: Ctrl+Shift+R to stop"),
+    ("Coloration syntaxique en arrière-plan", "Syntax highlighting in the background"),
+    ("non enregistré", "unsaved"),
+    ("Fichier ouvert ou récent…   (:123 pour aller à une ligne)", "Open or recent file…   (:123 to go to a line)"),
+    ("Commande, thème ou langage…", "Command, theme or language…"),
+    ("Aucun résultat", "No results"),
+    ("Rechercher dans les fichiers", "Find in Files"),
+    ("Remplacer", "Replace"),
+    ("Rechercher", "Find"),
+    ("Dans les fichiers", "In Files"),
+    ("Rechercher :", "Find:"),
+    ("Dossier :", "Folder:"),
+    ("Choisir un dossier", "Choose a folder"),
+    ("Fichiers :", "Files:"),
+    ("tous   (ex. *.rs *.toml)", "all   (e.g. *.rs *.toml)"),
+    ("Remplacer par :", "Replace with:"),
+    ("Respecter la casse", "Match case"),
+    ("Mot entier", "Whole word"),
+    ("Expression régulière", "Regular expression"),
+    ("Tout rechercher", "Find All"),
+    (".git, target, node_modules… sont ignorés", ".git, target, node_modules… are skipped"),
+    ("◀ Précédent", "◀ Previous"),
+    ("Suivant ▶", "Next ▶"),
+    ("Compter", "Count"),
+    ("Un curseur par occurrence (multi-curseur)", "One cursor per match (multi-cursor)"),
+    ("Tout lister", "List All"),
+    ("Lignes trouvées dans un panneau en bas", "Matching lines in a panel below"),
+    ("Tout remplacer", "Replace All"),
+    ("Tout remplacer (tous les onglets)", "Replace All (All Tabs)"),
+    ("Aller à la ligne", "Go to Line"),
+    ("Aller", "Go"),
+    ("Fermer les résultats", "Close results"),
+    ("Arrêter", "Stop"),
+    ("Recharger", "Reload"),
+    ("Remplacer vos modifications par le contenu du disque ? (Ctrl+Z pour revenir)", "Replace your changes with the file on disk? (Ctrl+Z to undo)"),
+    ("Fichier modifié", "File Changed"),
+    ("Erreur d'enregistrement", "Save Error"),
+    ("Aucune macro : Ctrl+Maj+R pour en enregistrer une", "No macro yet: Ctrl+Shift+R to record one"),
+    ("Cet onglet a été fermé", "This tab was closed"),
+    ("Enregistrement de la macro… (Ctrl+Maj+R pour arrêter)", "Recording macro… (Ctrl+Shift+R to stop)"),
+    ("Aucun signet (Ctrl+F2 pour en poser un)", "No bookmarks (Ctrl+F2 to set one)"),
+    ("Vue scindée", "Split View"),
+    ("Langue de l'interface", "Interface Language"),
+    ("Automatique", "Automatic"),
+];
+
+#[cfg(test)]
+mod tests {
+    /// Chaque `t("…")` du code a sa traduction (sinon le texte resterait en français).
+    #[test]
+    fn every_t_call_is_translated() {
+        let src = include_str!("main.rs");
+        let re = regex::Regex::new(r#"\bt\("((?:[^"\\]|\\.)*)"\)"#).unwrap();
+        let mut n = 0;
+        for c in re.captures_iter(src) {
+            let key = c[1].replace("\\n", "\n").replace("\\\"", "\"");
+            assert!(super::lookup(&key).is_some(), "pas de traduction pour {key:?}");
+            n += 1;
+        }
+        assert!(n > 100, "{n}");
+        for op in crate::ops::LineOp::ALL {
+            assert!(super::lookup(op.label()).is_some(), "{}", op.label());
+        }
+    }
+}
