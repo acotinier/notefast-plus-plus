@@ -81,7 +81,7 @@ Inside the editor, on the 50 MB file:
 | Typing a character (worst of 5) | 0.95 ms |
 | Typing one character with 775 000 cursors (one per line) | 0.5 s |
 
-Notefast++ uses more memory at rest, because it draws with the GPU (OpenGL) and keeps the highlighting state.
+Notefast++ uses more memory at rest because it draws with the GPU: counted with an allocator hook, the editor itself holds about 7 MB with an empty file, and the rest of the 150 MB belongs to the OpenGL driver.
 In exchange, typing, scrolling and jumping stay instant whatever the file size.
 
 ## Keyboard shortcuts
