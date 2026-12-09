@@ -481,6 +481,21 @@ mod tests {
     }
 }
 
+/// Édition en colonne : `n` nombres à partir de `start`, de `step` en `step`, tous de la même
+/// largeur (zéros ou espaces devant), pour qu'une colonne reste alignée.
+pub fn column_numbers(n: usize, start: i64, step: i64, zeros: bool) -> Vec<String> {
+    let v: Vec<i64> = (0..n as i64).map(|i| start + i * step).collect();
+    let w = v.iter().map(|x| x.to_string().len()).max().unwrap_or(0);
+    v.iter().map(|x| if zeros { format!("{x:0w$}") } else { format!("{x:w$}") }).collect()
+}
+
+#[test]
+fn column_numbers_are_aligned() {
+    assert_eq!(column_numbers(3, 9, 1, true), ["09", "10", "11"]);
+    assert_eq!(column_numbers(3, 1, 5, false), [" 1", " 6", "11"]);
+    assert_eq!(column_numbers(2, 2, -3, false), [" 2", "-1"]);
+}
+
 /// Outils de texte (menu Édition > Convertir), appliqués à la sélection ou à tout le document.
 /// None : l'entrée n'est pas valide (Base64, URL ou JSON mal formé).
 pub mod convert {

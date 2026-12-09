@@ -18,6 +18,7 @@ mod spell;
 mod update;
 mod symbols;
 mod theme;
+mod tree;
 
 use buffer::Sel;
 use i18n::t;
@@ -47,7 +48,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -59,11 +60,11 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
-            MacroRecord, MacroPlay, MacroPlayToEnd, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
-        v.extend([ToggleWrap, ToggleLineNumbers, ToggleWhitespace, ToggleIndentGuides, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
+        v.extend([ToggleWrap, ToggleLineNumbers, ToggleWhitespace, ToggleIndentGuides, ToggleMinimap, ToggleAutoClose, ZoomIn, ZoomOut, ZoomReset]);
         v
     }
 
@@ -109,6 +110,7 @@ impl Cmd {
             ToggleLineNumbers => t("Numéros de ligne"),
             ToggleWhitespace => t("Afficher les espaces et tabulations"),
             ToggleIndentGuides => t("Guides d'indentation"),
+            ToggleMinimap => t("Minimap"),
             Symbols => t("Liste des fonctions"),
             Complete => t("Compléter le mot"),
             Compare => t("Comparer avec l'onglet précédent"),
@@ -138,6 +140,9 @@ impl Cmd {
             Palette => t("Palette de commandes…"),
             Escape => t("Fermer le dialogue"),
             GotoBrace => t("Aller à l'accolade correspondante"),
+            ColumnEditor => t("Édition en colonne…"),
+            OpenFolder => t("Ouvrir un dossier…"),
+            ToggleFolder => t("Panneau dossier"),
             InsertDate => t("Insérer la date et l'heure"),
             FullScreen => t("Plein écran"),
             AlwaysOnTop => t("Toujours au premier plan"),
@@ -256,6 +261,8 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::NONE, Key::F2, Cmd::NextMark),
     (CTRL, Key::G, Cmd::GoTo),
     (CTRL, Key::B, Cmd::GotoBrace),
+    (CTRL_SHIFT, Key::E, Cmd::ToggleFolder),
+    (Modifiers::ALT, Key::C, Cmd::ColumnEditor),
     (Modifiers::NONE, Key::F5, Cmd::InsertDate),
     (Modifiers::NONE, Key::F11, Cmd::FullScreen),
     (CTRL_SHIFT, Key::D, Cmd::SelectNext),
@@ -353,6 +360,10 @@ struct Config {
     on_top: bool,
     indent_guides: bool,
     show_ws: bool,
+    minimap: bool,
+    /// Panneau dossier : sa racine, et s'il est affiché.
+    folder: Option<PathBuf>,
+    folder_open: bool,
     /// Enregistrer les fichiers modifiés (qui ont un chemin) quand la fenêtre perd le focus.
     auto_save: bool,
     trim_on_save: bool,
@@ -361,7 +372,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, auto_save: false, trim_on_save: false, final_newline: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
     }
 }
 
@@ -387,6 +398,15 @@ fn data_dir() -> PathBuf {
 
 fn config_path() -> PathBuf {
     data_dir().join("session.json")
+}
+
+/// Édition en colonne (Alt+C, comme Notepad++) : un texte ou des nombres à chaque curseur.
+struct ColumnUi {
+    text: String,
+    numbers: bool,
+    start: String,
+    step: String,
+    zeros: bool,
 }
 
 #[derive(Default)]
@@ -499,6 +519,8 @@ struct App {
     results: Results,
     palette: PaletteUi,
     goto: Option<String>,
+    column: Option<ColumnUi>,
+    tree: tree::Tree,
     status: String,
     /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
     status_seen: (String, f64),
@@ -614,6 +636,8 @@ impl App {
             results: Results::default(),
             palette: PaletteUi::default(),
             goto: None,
+            column: None,
+            tree: tree::Tree::default(),
             status: String::new(),
             status_seen: (String::new(), 0.0),
             closed: vec![],
@@ -882,7 +906,11 @@ impl App {
             b.extra.clear();
             b.replace(0, len, &clean, Sel::caret(head));
         }
-        match self.docs[i].save_to(&path) {
+        let saved = self.docs[i].save_to(&path);
+        if saved.is_ok() {
+            self.docs[i].view.mark_saved();
+        }
+        match saved {
             Ok(()) => {
                 if save_as || self.docs[i].lang == "Plain Text" {
                     self.docs[i].lang = self.detect_lang(&path, &self.docs[i].buf.line_text(0));
@@ -1509,6 +1537,38 @@ impl App {
     }
 
     /// Liste des fonctions du document actif, recalculée quand il change (au plus 2 fois par seconde).
+    fn folder_ui(&mut self, ui: &mut egui::Ui, root: &Path) {
+        let pal = self.pal();
+        ui.horizontal(|ui| {
+            let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
+            ui.label(RichText::new(name).strong()).on_hover_text(root.display().to_string());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if icon_button(ui, &pal, Icon::Close).on_hover_text(t("Fermer")).clicked() {
+                    self.cfg.folder_open = false;
+                }
+                if icon_button(ui, &pal, Icon::Folder).on_hover_text(Cmd::OpenFolder.label()).clicked() {
+                    self.run(ui.ctx(), Cmd::OpenFolder);
+                }
+            });
+        });
+        ui.separator();
+        let active = self.doc().path.clone();
+        let act = ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            self.tree.ui(ui, root, active.as_deref(), pal.muted, pal.accent)
+        }).inner;
+        match act {
+            Some(tree::Act::Open(p)) => {
+                self.open_path(&p);
+                self.focus_editor(ui.ctx());
+            }
+            Some(tree::Act::Reveal(p)) => _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn(),
+            Some(tree::Act::CopyPath(p)) => ui.ctx().copy_text(p.display().to_string()),
+            None => {}
+        }
+    }
+
     fn symbols_ui(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal();
         let now = ui.input(|i| i.time);
@@ -1680,6 +1740,7 @@ impl App {
             Cmd::FindNext => self.find_act(ctx, FindAct::Next),
             Cmd::FindPrev => self.find_act(ctx, FindAct::Prev),
             Cmd::GoTo => self.goto = Some(String::new()),
+            Cmd::ColumnEditor => self.column = Some(ColumnUi { text: String::new(), numbers: false, start: "1".into(), step: "1".into(), zeros: false }),
             Cmd::GotoBrace => {
                 let d = self.doc_mut();
                 if editor::goto_brace(&mut d.buf) {
@@ -1767,12 +1828,31 @@ impl App {
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
             Cmd::ToggleWhitespace => self.cfg.show_ws ^= true,
             Cmd::ToggleIndentGuides => self.cfg.indent_guides ^= true,
+            Cmd::ToggleMinimap => self.cfg.minimap ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
             Cmd::Complete => self.start_completion(),
             Cmd::Compare => self.toggle_compare(),
             Cmd::KeyBindings => self.keys_ui.open = true,
             Cmd::Print | Cmd::ExportHtml => self.export(cmd == Cmd::Print),
             Cmd::NextDiff | Cmd::PrevDiff => self.goto_diff(cmd == Cmd::NextDiff),
+            Cmd::OpenFolder => {
+                let mut dlg = FileDialog::new();
+                if let Some(d) = self.cfg.folder.clone().or_else(|| self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf))) {
+                    dlg = dlg.set_directory(d);
+                }
+                if let Some(d) = dlg.pick_folder() {
+                    self.find.dir = d.display().to_string();
+                    self.cfg.folder = Some(d);
+                    self.cfg.folder_open = true;
+                    self.tree.refresh();
+                }
+            }
+            Cmd::ToggleFolder => {
+                if self.cfg.folder.is_none() {
+                    return self.run(ctx, Cmd::OpenFolder);
+                }
+                self.cfg.folder_open ^= true;
+            }
             Cmd::Symbols => {
                 self.cfg.symbols ^= true;
                 if self.cfg.symbols {
@@ -1915,6 +1995,7 @@ impl App {
             ui.menu_button(t("Fichier"), |ui| {
                 item(ui, Cmd::New, cmds);
                 item(ui, Cmd::Open, cmds);
+                item(ui, Cmd::OpenFolder, cmds);
                 ui.menu_button(t("Fichiers récents"), |ui| {
                     let mut open = None;
                     for p in &self.cfg.recent {
@@ -1965,7 +2046,7 @@ impl App {
                     }
                 });
                 ui.menu_button(t("Multi-curseur"), |ui| {
-                    for c in [Cmd::SelectNext, Cmd::SelectAllOcc, Cmd::CursorUp, Cmd::CursorDown] {
+                    for c in [Cmd::SelectNext, Cmd::SelectAllOcc, Cmd::CursorUp, Cmd::CursorDown, Cmd::ColumnEditor] {
                         item(ui, c, cmds);
                     }
                     ui.separator();
@@ -2028,7 +2109,12 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.checkbox(&mut self.cfg.wrap, t("Retour automatique à la ligne"));
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
                 ui.checkbox(&mut self.cfg.indent_guides, Cmd::ToggleIndentGuides.label());
+                ui.checkbox(&mut self.cfg.minimap, Cmd::ToggleMinimap.label());
                 ui.checkbox(&mut self.cfg.show_ws, Cmd::ToggleWhitespace.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::ToggleWhitespace));
+                let mut folder = self.cfg.folder_open && self.cfg.folder.is_some();
+                if ui.checkbox(&mut folder, Cmd::ToggleFolder.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::ToggleFolder)).changed() {
+                    cmds.push(Cmd::ToggleFolder);
+                }
                 ui.checkbox(&mut self.cfg.symbols, Cmd::Symbols.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::Symbols));
                 item(ui, Cmd::Compare, cmds);
                 ui.menu_button(t("Pliage"), |ui| {
@@ -2420,7 +2506,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
-        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides, show_ws: self.cfg.show_ws };
+        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides, show_ws: self.cfg.show_ws, minimap: self.cfg.minimap };
         let uid = d.uid;
         let resp = d.view.show(ui, editor_id(uid), &mut d.buf, &set);
         // Clic droit dans l'autre panneau de la vue scindée : les commandes visent ce document.
@@ -2832,6 +2918,57 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             self.find_act(ctx, a);
         }
 
+        if let Some(mut c) = self.column.take() {
+            let (mut keep, mut go) = (true, false);
+            let pal = self.pal();
+            egui::Window::new(t("Édition en colonne")).collapsible(false).resizable(false).open(&mut keep).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0)).show(ctx, |ui| {
+                dialog_look(ui, &pal);
+                ui.label(RichText::new(t("À chaque curseur, ou sinon à la colonne du curseur sur chaque ligne jusqu'à la fin.")).color(pal.muted).small());
+                ui.radio_value(&mut c.numbers, false, t("Texte"));
+                ui.add_enabled(!c.numbers, TextEdit::singleline(&mut c.text).desired_width(260.0));
+                ui.radio_value(&mut c.numbers, true, t("Nombres"));
+                ui.add_enabled_ui(c.numbers, |ui| {
+                    egui::Grid::new("col_nums").num_columns(2).show(ui, |ui| {
+                        ui.label(t("Premier :"));
+                        ui.add(TextEdit::singleline(&mut c.start).desired_width(80.0));
+                        ui.end_row();
+                        ui.label(t("Pas :"));
+                        ui.add(TextEdit::singleline(&mut c.step).desired_width(80.0));
+                        ui.end_row();
+                    });
+                    ui.checkbox(&mut c.zeros, t("Zéros devant (007, 008…)"));
+                });
+                go = ui.input(|i| i.key_pressed(Key::Enter)) || primary(ui, &pal, t("Insérer")).clicked();
+            });
+            if go {
+                let (start, step) = (c.start.trim().parse::<i64>(), c.step.trim().parse::<i64>());
+                let d = self.doc_mut();
+                if d.buf.extra.is_empty() {
+                    let b = &mut d.buf;
+                    let l = b.line_of(b.sel.head);
+                    let col = editor::dcol_of(&b.line_text(l), b.sel.head - b.line_start(l));
+                    let last = b.rope.len_lines() - 1;
+                    editor::column_select(b, (l, col), (last, col));
+                }
+                let n = d.buf.extra.len() + 1;
+                let vals = match (c.numbers, start, step) {
+                    (false, ..) => vec![c.text.clone(); n],
+                    (true, Ok(a), Ok(s)) => ops::column_numbers(n, a, s, c.zeros),
+                    _ => vec![],
+                };
+                if vals.is_empty() {
+                    self.status = t("Nombre invalide").into();
+                    self.column = Some(c);
+                } else {
+                    d.buf.each_sel(|b, i| b.insert(&vals[i]));
+                    d.view.scroll_to_caret = true;
+                    self.focus_editor(ctx);
+                }
+            } else if keep {
+                self.column = Some(c);
+            }
+        }
+
         if let Some(mut line) = self.goto.take() {
             let mut keep = true;
             let mut go = false;
@@ -2959,6 +3096,9 @@ impl App {
         self.poll_results();
         if self.results.open {
             Panel::bottom("results").resizable(true).default_size(220.0).min_size(80.0).frame(bar(egui::Margin::symmetric(8, 4))).show(ui, |ui| self.results_ui(ui));
+        }
+        if let (true, Some(root)) = (self.cfg.folder_open, self.cfg.folder.clone()) {
+            Panel::left("folder").resizable(true).default_size(230.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.folder_ui(ui, &root));
         }
         if self.cfg.symbols {
             Panel::right("symbols").resizable(true).default_size(240.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.symbols_ui(ui));

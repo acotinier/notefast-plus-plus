@@ -206,6 +206,9 @@ pub struct View {
     /// Comparaison : rangées vides (sans numéro ni texte) avant la ligne 0 puis après certaines
     /// lignes, pour garder face à face les lignes qui se correspondent dans les deux vues.
     pad: (usize, Vec<(usize, usize)>),
+    /// Historique des modifications par ligne (comme Notepad++) : 0 intacte, 1 modifiée et pas
+    /// encore enregistrée, 2 modifiée puis enregistrée. Vide tant que rien n'a changé.
+    changed: Vec<u8>,
 }
 
 pub struct Settings<'a> {
@@ -218,6 +221,7 @@ pub struct Settings<'a> {
     pub indent_guides: bool,
     /// Espaces et tabulations visibles (points et flèches).
     pub show_ws: bool,
+    pub minimap: bool,
 }
 
 impl View {
@@ -246,6 +250,7 @@ impl View {
             spell: vec![],
             visible: (0, 0),
             pad: (0, vec![]),
+            changed: vec![],
             folds: vec![],
             prefix_ok: false,
         }
@@ -257,6 +262,27 @@ impl View {
             return;
         }
         let mut recompute_max = false;
+        self.changed.resize(self.dlen.len(), 0);
+        if buf.changes.len() <= 64 {
+            for ch in &buf.changes {
+                let end = (ch.line + ch.removed + 1).min(self.changed.len());
+                self.changed.splice(ch.line.min(end)..end, std::iter::repeat_n(1, ch.inserted + 1));
+            }
+        } else {
+            // ponytail: beaucoup de modifications d'un coup (remplacer tout) : lignes marquées sans
+            // décalage, approximatif si les modifications changent le nombre de lignes.
+            let n = buf.rope.len_lines();
+            self.changed.resize(n, 0);
+            for ch in &buf.changes {
+                for l in ch.line..(ch.line + ch.inserted + 1).min(n) {
+                    self.changed[l] = 1;
+                }
+            }
+        }
+        // Rechargé depuis le disque, ou annulé jusqu'à l'état enregistré : rien n'est en attente.
+        if !buf.dirty() {
+            self.mark_saved();
+        }
         if !self.marks.is_empty() {
             for ch in &buf.changes {
                 shift_marks(&mut self.marks, ch);
@@ -380,6 +406,15 @@ impl View {
         }
         self.wrap_prefix.push(acc);
         self.prefix_ok = true;
+    }
+
+    /// Après un enregistrement : les lignes modifiées passent de « pas enregistrée » à « enregistrée ».
+    pub fn mark_saved(&mut self) {
+        for c in &mut self.changed {
+            if *c == 1 {
+                *c = 2;
+            }
+        }
     }
 
     /// Rangées vides de la comparaison : `top` avant la ligne 0, puis (ligne, nombre) après des lignes.
@@ -568,7 +603,9 @@ impl View {
         let fold_w = (cw * 1.6).round();
         let gutter_w = if set.line_numbers { digits as f32 * cw + cw } else { cw } + fold_w;
         let bar = 12.0;
-        let mut text_rect = Rect::from_min_max(pos2(full.left() + gutter_w, full.top()), pos2(full.right() - bar, full.bottom()));
+        // Minimap à droite, si la place le permet.
+        let mw = if set.minimap && full.width() - gutter_w > 520.0 { 96.0 } else { 0.0 };
+        let mut text_rect = Rect::from_min_max(pos2(full.left() + gutter_w, full.top()), pos2(full.right() - bar - mw, full.bottom()));
         let show_hbar = !set.wrap && (self.max_dlen as f32 + 4.0) * cw > text_rect.width();
         if show_hbar {
             text_rect.max.y -= bar;
@@ -692,6 +729,10 @@ impl View {
                     let c = self.hit_col(buf, p, &rows, &geo);
                     self.drag = Some(Drag::Column(c.0, c.1));
                     column_select(buf, c, c);
+                } else if ctrl && n == 1 && !in_gutter && let Some((_, _, url)) = link_at(buf, pos) {
+                    // Ctrl+clic sur un lien : ouvert dans le navigateur (sinon : un curseur de plus).
+                    let url = if url.starts_with("www.") { format!("https://{url}") } else { url };
+                    let _ = std::process::Command::new("explorer").arg(url).spawn();
                 } else if ctrl && n == 1 && !in_gutter {
                     // Ctrl+clic : ajoute un curseur.
                     let old = buf.sel;
@@ -888,6 +929,22 @@ impl View {
             }
         }
 
+        // Ctrl + survol d'un lien : souligné, curseur « main ».
+        if let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|&p| ui.input(|i| i.modifiers.command) && text_rect.contains(p) && ui.rect_contains_pointer(text_rect))
+            && let Some((a, b, _)) = link_at(buf, self.hit(buf, p, &rows, &geo))
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let line = buf.line_of(a);
+            let ls = buf.line_start(line);
+            for rw in rows.iter().filter(|rw| rw.line == line) {
+                let (da, db) = (dcol_of(&rw.text, a - ls).max(rw.d0), dcol_of(&rw.text, b - ls).min(rw.d0 + rw.cols));
+                if da < db {
+                    let x = |d: usize| rw.x + rw.galley.pos_from_cursor(CCursor::new(d - rw.d0)).min.x;
+                    text_painter.hline(x(da)..=x(db), rw.y + row_h - 2.0, Stroke::new(1.0, ui.visuals().hyperlink_color));
+                }
+            }
+        }
+
         // Accolade/parenthèse correspondante.
         if sa == sb
             && buf.extra.is_empty()
@@ -945,6 +1002,18 @@ impl View {
                 last = rw.line;
             }
         }
+        // Historique des modifications : trait orange (pas enregistré) ou vert (enregistré).
+        if !self.changed.is_empty() {
+            let x = gutter_rect.right() - fold_w;
+            for rw in rows.iter().filter(|rw| rw.d0 == 0) {
+                let c = match self.changed.get(rw.line) {
+                    Some(1) => Color32::from_rgb(230, 150, 50),
+                    Some(2) => Color32::from_rgb(90, 180, 100),
+                    _ => continue,
+                };
+                painter.rect_filled(Rect::from_min_size(pos2(x + 1.0, rw.y), vec2(3.0, row_h)), 0.0, c);
+            }
+        }
         if set.line_numbers {
             let mut last = usize::MAX;
             for rw in &rows {
@@ -998,6 +1067,9 @@ impl View {
             }
             painter.rect_filled(thumb, 4.0, ui.visuals().widgets.inactive.bg_fill.gamma_multiply(if r.hovered() || r.dragged() { 1.6 } else { 1.0 }));
         }
+        if mw > 0.0 {
+            self.minimap(ui, id, buf, Rect::from_min_max(pos2(full.right() - bar - mw, full.top()), pos2(full.right() - bar, text_rect.bottom())), bg, fg, visible, max_scroll);
+        }
         // Repères des différences le long de la barre de défilement.
         let n = buf.rope.len_lines().max(1) as f32;
         for &(a, b, c) in &self.diff {
@@ -1018,6 +1090,70 @@ impl View {
             painter.rect_filled(thumb, 4.0, ui.visuals().widgets.inactive.bg_fill);
         }
         resp
+    }
+
+    /// Minimap : deux pixels par rangée, un par colonne, aux couleurs déjà calculées de la
+    /// coloration. Elle défile avec le texte quand le document ne tient pas ; un clic ou un
+    /// glisser y centre la vue.
+    #[allow(clippy::too_many_arguments)]
+    fn minimap(&mut self, ui: &egui::Ui, id: Id, buf: &Buffer, mm: Rect, bg: Color32, fg: Color32, visible: usize, max_scroll: f64) {
+        const LH: f32 = 2.0;
+        let total = self.total_rows();
+        let fit = (mm.height() / LH) as usize;
+        let top = if total <= fit || max_scroll <= 0.0 { 0 } else { (self.scroll_y / max_scroll * (total - fit) as f64) as usize };
+        let p = ui.painter().with_clip_rect(mm);
+        p.rect_filled(mm, 0.0, bg);
+        p.vline(mm.left(), mm.y_range(), Stroke::new(1.0, fg.gamma_multiply(0.08)));
+        let r = ui.interact(mm, id.with("minimap"), Sense::click_and_drag());
+        if let Some(q) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) {
+            let row = top as f64 + ((q.y - mm.top()) / LH) as f64;
+            self.scroll_y = (row - visible as f64 / 2.0).clamp(0.0, max_scroll.max(0.0));
+        }
+        let top = if total <= fit || max_scroll <= 0.0 { 0 } else { (self.scroll_y / max_scroll * (total - fit) as f64) as usize };
+        let sy = mm.top() + (self.scroll_y as f32 - top as f32) * LH;
+        let shade = if r.hovered() || r.dragged() { 0.16 } else { 0.10 };
+        p.rect_filled(Rect::from_min_size(pos2(mm.left() + 1.0, sy), vec2(mm.width() - 1.0, visible as f32 * LH)), 0.0, fg.gamma_multiply(shade));
+        let cols = (mm.width() - 6.0) as usize;
+        for i in 0..fit.min(total.saturating_sub(top)) {
+            let row = top + i;
+            if self.is_pad_row(row) {
+                continue;
+            }
+            let (line, sub) = self.line_of_row(row);
+            let d0 = sub * self.wrap_cols;
+            // Couleurs calculées au besoin : des lignes voisines, donc vite en cache.
+            let spans = if buf.rope.line(line).len_chars() > HUGE_LINE { None } else { self.hl.as_mut().and_then(|h| h.spans(&buf.rope, line)) };
+            let mut colors = spans.iter().flat_map(|v| v.iter()).flat_map(|s| std::iter::repeat_n(s.color, s.chars as usize));
+            let y = mm.top() + i as f32 * LH;
+            let mut run: Option<(usize, usize, Color32)> = None; // (début, fin, couleur) en colonnes
+            let flush = |run: &mut Option<(usize, usize, Color32)>| {
+                if let Some((a, b, c)) = run.take() {
+                    let x = mm.left() + 4.0 + (a - d0) as f32;
+                    p.rect_filled(Rect::from_min_size(pos2(x, y), vec2((b - a) as f32, LH - 0.5)), 0.0, c.gamma_multiply(0.75));
+                }
+            };
+            let mut d = 0;
+            for ch in buf.rope.line(line).chars().take(d0 + cols + TAB) {
+                let c = colors.next().unwrap_or(fg.gamma_multiply(0.6));
+                let w = if ch == '\t' { (d / TAB + 1) * TAB - d } else { 1 };
+                if d >= d0 + cols || ch == '\n' {
+                    break;
+                }
+                if d >= d0 && !ch.is_whitespace() {
+                    match &mut run {
+                        Some((_, b, rc)) if *b == d && *rc == c => *b = d + 1,
+                        _ => {
+                            flush(&mut run);
+                            run = Some((d, d + 1, c));
+                        }
+                    }
+                } else {
+                    flush(&mut run);
+                }
+                d += w;
+            }
+            flush(&mut run);
+        }
     }
 
     /// Position (caractère) sous le point `p`.
@@ -1399,6 +1535,29 @@ fn segment_job(text: &str, spans: Option<&[Span]>, d0: usize, d1: usize, font: &
     job
 }
 
+/// Adresse web autour de la position `c` d'une ligne : (début, fin) en caractères et l'adresse.
+pub fn url_at(line: &str, c: usize) -> Option<(usize, usize, String)> {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?:https?://|www\.)[^\s<>"'`]+"#).unwrap());
+    RE.find_iter(line).find_map(|m| {
+        // Ponctuation finale : celle de la phrase, pas de l'adresse.
+        let url = m.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        let a = line[..m.start()].chars().count();
+        let b = a + url.chars().count();
+        (a <= c && c < b).then(|| (a, b, url.to_string()))
+    })
+}
+
+fn link_at(buf: &Buffer, pos: usize) -> Option<(usize, usize, String)> {
+    let l = buf.line_of(pos);
+    let ls = buf.line_start(l);
+    let text = buf.line_text(l);
+    if text.len() > HUGE_LINE {
+        return None;
+    }
+    url_at(&text, pos - ls).map(|(a, b, u)| (ls + a, ls + b, u))
+}
+
 /// Dernière ligne copiée entière (sans sélection), pour la recoller au-dessus de la ligne du curseur.
 static LINE_CLIP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -1484,6 +1643,30 @@ mod tests {
 #[cfg(test)]
 mod measure {
     use super::*;
+
+    #[test]
+    fn urls_in_a_line() {
+        let l = "voir https://example.com/a?b=1, ou www.rust-lang.org.";
+        assert_eq!(url_at(l, 6).map(|u| u.2).as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(url_at(l, 35).map(|u| u.2).as_deref(), Some("www.rust-lang.org"));
+        assert_eq!(url_at(l, 2), None);
+        assert_eq!(url_at("é https://x.fr", 2).map(|u| (u.0, u.1)), Some((2, 14)));
+    }
+
+    #[test]
+    fn change_history() {
+        let mut buf = Buffer::new("a\nb\nc\nd");
+        let mut v = View::new(&buf);
+        buf.sel = Sel::caret(2);
+        buf.insert("x\ny"); // ligne 1 coupée en deux
+        v.sync(&mut buf);
+        assert_eq!(v.changed, [0, 1, 1, 0, 0]);
+        v.mark_saved();
+        buf.sel = Sel::caret(buf.len());
+        buf.insert("!");
+        v.sync(&mut buf);
+        assert_eq!(v.changed, [0, 2, 2, 0, 1]);
+    }
 
     #[test]
     fn compare_padding_rows() {
@@ -1599,7 +1782,7 @@ mod input {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
-                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true };
+                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true };
                 let _ = view.show(ui, id, buf, &set);
             });
         };
@@ -1625,7 +1808,7 @@ mod input {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true };
                 let _ = view.show(ui, id, buf, &set);
             });
         };
@@ -1669,7 +1852,7 @@ mod perf {
         let frame = |buf: &mut Buffer, view: &mut View, wrap: bool| {
             let t = std::time::Instant::now();
             let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))), ..Default::default() }, |ui| {
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true };
                 view.show(ui, Id::unique("e"), buf, &set);
             });
             t.elapsed()
