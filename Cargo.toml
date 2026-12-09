@@ -13,10 +13,11 @@ regex = "1.13.2"
 rfd = "0.18"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
-eframe = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-default-onig"] }
 syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
-ropey = "1.6"
+# Seul `\n` est un saut de ligne (le texte est normalisé au chargement), comme dans Notepad++.
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
 
 [profile.release]
 opt-level = 3

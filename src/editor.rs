@@ -25,6 +25,28 @@ pub fn dwidth(s: impl Iterator<Item = char>) -> usize {
     s.filter(|&c| c != '\n' && c != '\r').fold(0, |w, c| if c == '\t' { (w / TAB + 1) * TAB } else { w + 1 })
 }
 
+/// Largeurs affichées de toutes les lignes, en un seul passage sur les octets (bien plus rapide
+/// que de découper la rope ligne par ligne).
+fn measure_all(rope: &ropey::Rope) -> Vec<u32> {
+    let mut v = Vec::with_capacity(rope.len_lines());
+    let mut w = 0u32;
+    for chunk in rope.chunks() {
+        for &b in chunk.as_bytes() {
+            match b {
+                b'\n' => {
+                    v.push(w);
+                    w = 0;
+                }
+                b'\t' => w = (w / TAB as u32 + 1) * TAB as u32,
+                b'\r' | 0x80..=0xBF => {} // \r ignoré comme dans dwidth ; octets de continuation UTF-8
+                _ => w += 1,
+            }
+        }
+    }
+    v.push(w);
+    v
+}
+
 /// Colonne affichée du caractère `idx` de la ligne.
 pub fn dcol_of(line: &str, idx: usize) -> usize {
     dwidth(line.chars().take(idx))
@@ -117,7 +139,7 @@ pub struct Settings<'a> {
 
 impl View {
     pub fn new(buf: &Buffer) -> Self {
-        let dlen: Vec<u32> = buf.rope.lines().map(|l| dwidth(l.chars()) as u32).collect();
+        let dlen = measure_all(&buf.rope);
         let max_dlen = dlen.iter().copied().max().unwrap_or(0) as usize;
         Self {
             hl: None,
@@ -655,7 +677,7 @@ impl View {
                     edited = true;
                 }
                 Event::Paste(t) => {
-                    let t = crate::doc::normalize_eol(&t);
+                    let t = crate::doc::normalize_eol(t);
                     // Autant de lignes que de curseurs : une ligne par curseur (comme Sublime/VS Code).
                     let parts: Vec<&str> = t.strip_suffix('\n').unwrap_or(&t).split('\n').collect();
                     if !buf.extra.is_empty() && parts.len() == buf.extra.len() + 1 {
@@ -987,6 +1009,20 @@ mod tests {
         assert_eq!(matching_brace(&b, 1), Some((1, 6)));
         assert_eq!(matching_brace(&b, 7), Some((1, 6)));
         assert_eq!(matching_brace(&b, 11), Some((8, 10)));
+    }
+}
+
+#[cfg(test)]
+mod measure {
+    use super::*;
+
+    #[test]
+    fn measure_all_matches_dwidth() {
+        let text = "a\tb\né\u{2028}x\x0C\n\n\tz\r\n日本";
+        let rope = ropey::Rope::from_str(text);
+        let slow: Vec<u32> = rope.lines().map(|l| dwidth(l.chars()) as u32).collect();
+        assert_eq!(measure_all(&rope), slow);
+        assert_eq!(rope.len_lines(), 5); // seuls les \n coupent les lignes
     }
 }
 

@@ -169,3 +169,23 @@ mod tests {
         assert!(Arc::ptr_eq(&t.get("Nord"), &t.get("Nord")));
     }
 }
+
+#[cfg(test)]
+mod startup {
+    #[test]
+    #[ignore]
+    fn startup_costs() {
+        let t = std::time::Instant::now();
+        let ss = two_face::syntax::extra_newlines();
+        println!("syntaxes: {:?} ({} langages)", t.elapsed(), ss.syntaxes().len());
+        let t = std::time::Instant::now();
+        let mut th = super::Themes::new();
+        let _ = th.get("Ocean");
+        println!("thèmes: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        println!("polices + 1re image: {:?}", t.elapsed());
+    }
+}

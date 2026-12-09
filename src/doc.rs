@@ -57,7 +57,8 @@ impl Eol {
     }
 }
 
-pub fn decode(bytes: &[u8]) -> (String, Encoding) {
+/// Décode un fichier. Le cas courant (UTF-8 sans BOM) ne recopie pas les octets.
+pub fn decode(bytes: Vec<u8>) -> (String, Encoding) {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom);
     }
@@ -69,10 +70,10 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
         let u: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         return (String::from_utf16_lossy(&u), Encoding::Utf16Be);
     }
-    match std::str::from_utf8(bytes) {
-        Ok(s) => (s.to_owned(), Encoding::Utf8),
+    match String::from_utf8(bytes) {
+        Ok(s) => (s, Encoding::Utf8),
         // Pas de l'UTF-8 valide : on suppose ANSI (Windows-1252), comme Notepad++.
-        Err(_) => (WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(), Encoding::Ansi),
+        Err(e) => (WINDOWS_1252.decode_without_bom_handling(e.as_bytes()).0.into_owned(), Encoding::Ansi),
     }
 }
 
@@ -139,8 +140,24 @@ pub fn detect_eol(text: &str) -> Eol {
     }
 }
 
-pub fn normalize_eol(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+/// Fins de ligne CRLF et CR -> `\n`. Sans `\r` (cas Unix), le texte est rendu tel quel, sans copie.
+pub fn normalize_eol(text: String) -> String {
+    if !text.contains('\r') {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\r' {
+            out.push('\n');
+            if it.peek() == Some(&'\n') {
+                it.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 
@@ -171,11 +188,9 @@ impl Document {
     }
 
     fn read(path: &Path) -> std::io::Result<(String, Encoding, Eol)> {
-        let bytes = std::fs::read(path)?;
-        let (raw, encoding) = decode(&bytes);
-        drop(bytes);
+        let (raw, encoding) = decode(std::fs::read(path)?);
         let eol = detect_eol(&raw);
-        Ok((normalize_eol(&raw), encoding, eol))
+        Ok((normalize_eol(raw), encoding, eol))
     }
 
     pub fn load(uid: u64, path: &Path) -> std::io::Result<Self> {
@@ -262,7 +277,7 @@ mod tests {
     #[test]
     fn ansi_roundtrip() {
         let bytes = b"caf\xE9 \x80"; // "café €" en Windows-1252
-        let (s, enc) = decode(bytes);
+        let (s, enc) = decode(bytes.to_vec());
         assert_eq!((s.as_str(), enc), ("café €", Encoding::Ansi));
         assert_eq!(encode(&s, enc).unwrap(), bytes);
         assert!(encode("日本", Encoding::Ansi).is_err());
@@ -273,7 +288,7 @@ mod tests {
         for enc in Encoding::ALL {
             if enc == Encoding::Ansi { continue; }
             let b = encode("héllo ✓", enc).unwrap();
-            assert_eq!(decode(&b), ("héllo ✓".to_string(), enc));
+            assert_eq!(decode(b), ("héllo ✓".to_string(), enc));
         }
     }
 
@@ -305,7 +320,8 @@ mod tests {
         assert_eq!(detect_eol("a\r\nb"), Eol::Crlf);
         assert_eq!(detect_eol("a\nb"), Eol::Lf);
         assert_eq!(detect_eol("a\rb"), Eol::Cr);
-        assert_eq!(normalize_eol("a\r\nb\rc\n"), "a\nb\nc\n");
+        assert_eq!(normalize_eol("a\r\nb\rc\n\r".into()), "a\nb\nc\n\n");
+        assert_eq!(normalize_eol("x\u{2028}y\x0C".into()), "x\u{2028}y\x0C");
         let r = ropey::Rope::from_str("a\nb");
         assert_eq!(encode_rope(&r, Eol::Crlf, Encoding::Utf16Le).unwrap(), b"\xFF\xFEa\0\r\0\n\0b\0");
     }
