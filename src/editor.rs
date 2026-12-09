@@ -196,6 +196,9 @@ pub struct View {
     prefix_ok: bool,
     /// Position à l'écran du curseur principal à la dernière image (s'il est visible).
     pub caret_rect: Option<Rect>,
+    /// Comparaison : blocs de lignes `[a, b)` colorés, triés. Un bloc vide (a == b) marque
+    /// l'endroit où l'autre document a des lignes en plus.
+    pub diff: Vec<(usize, usize, Color32)>,
 }
 
 pub struct Settings<'a> {
@@ -229,6 +232,7 @@ impl View {
             col: None,
             marks: vec![],
             caret_rect: None,
+            diff: vec![],
             folds: vec![],
             prefix_ok: false,
         }
@@ -691,6 +695,14 @@ impl View {
             if rw.line == caret_line && sa == sb && buf.extra.is_empty() {
                 text_painter.rect_filled(row_rect, 0.0, line_bg);
             }
+            let k = self.diff.partition_point(|d| d.1 <= rw.line && d.0 < rw.line);
+            for &(a, b, c) in self.diff[k..].iter().take_while(|d| d.0 <= rw.line) {
+                if a == b {
+                    text_painter.hline(row_rect.x_range(), rw.y, Stroke::new(2.0, c));
+                } else if rw.line < b {
+                    text_painter.rect_filled(row_rect, 0.0, c.gamma_multiply(0.22));
+                }
+            }
             let x_of = |dcol: usize| rw.x + rw.galley.pos_from_cursor(CCursor::new(dcol.saturating_sub(rw.d0))).min.x;
             let row_end_d = rw.d0 + rw.cols;
             let paint_range = |a: usize, b: usize, color: Color32, extend: bool| {
@@ -839,6 +851,13 @@ impl View {
                 self.scroll_y = t as f64 * max_scroll;
             }
             painter.rect_filled(thumb, 4.0, ui.visuals().widgets.inactive.bg_fill.gamma_multiply(if r.hovered() || r.dragged() { 1.6 } else { 1.0 }));
+        }
+        // Repères des différences le long de la barre de défilement.
+        let n = buf.rope.len_lines().max(1) as f32;
+        for &(a, b, c) in &self.diff {
+            let y0 = vtrack.top() + vtrack.height() * a as f32 / n;
+            let y1 = (vtrack.top() + vtrack.height() * b as f32 / n).max(y0 + 2.0);
+            painter.rect_filled(Rect::from_x_y_ranges(vtrack.right() - 4.0..=vtrack.right(), y0..=y1), 0.0, c);
         }
         if show_hbar {
             let htrack = Rect::from_min_max(pos2(text_rect.left(), text_rect.bottom()), pos2(text_rect.right(), full.bottom()));

@@ -45,6 +45,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - remove duplicate or empty lines;
   - join lines, trim spaces, convert tabs ↔ spaces.
 - **Word completion** (`Ctrl+Space`): words from the document that start like the one you are typing; keep typing to narrow the list, `Enter` or `Tab` inserts. A single match is inserted at once.
+- **Compare two files** (`Ctrl+Alt+C`), built in where Notepad++ needs a plugin: the tab is shown next to the previous one, changed lines in amber, added in green, removed in red, with markers along the scrollbar. `F7` / `Shift+F7` move both sides to the next or previous difference; the comparison follows your edits. The two sides are not padded to keep matching lines level yet.
 - **Function list** (`Ctrl+Shift+O`): a side panel with the functions, types and modules of the file (Rust, Python, JavaScript/TypeScript, Go, C/C++/C#/Java/PHP/Kotlin…, Markdown headings). The one around the caret is highlighted; type to filter, `Enter` jumps.
 - **Right-click menus**: the editor offers cut, copy, paste, comment, bookmark and fold; a tab offers close others, close to the right, copy path, show in Explorer and move to the other view.
 - **English and French interface**, following the Windows language.
@@ -56,6 +57,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 <img src="docs/palette.png" alt="Command palette" width="49%">
 <img src="docs/light.png" alt="GitHub light theme" width="49%">
 <img src="docs/symbols.png" alt="Function list" width="49%">
+<img src="docs/compare.png" alt="Comparing two files" width="49%">
 </p>
 
 ## Performance
@@ -96,6 +98,7 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+Shift+O` | Function list |
 | `Ctrl+Space` | Complete word |
+| `Ctrl+Alt+C` / `F7` / `Shift+F7` | Compare with previous tab / next / previous difference |
 | `Ctrl+P` | Go to tab, recent file or `:line` |
 | `Ctrl+G` | Go to line |
 | `Ctrl+F` / `Ctrl+H` | Find / Replace |

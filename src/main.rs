@@ -40,7 +40,7 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
 }
@@ -53,7 +53,7 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff,
             MacroRecord, MacroPlay, MacroPlayToEnd,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -103,6 +103,9 @@ impl Cmd {
             ToggleLineNumbers => t("Numéros de ligne"),
             Symbols => t("Liste des fonctions"),
             Complete => t("Compléter le mot"),
+            Compare => t("Comparer avec l'onglet précédent"),
+            NextDiff => t("Différence suivante"),
+            PrevDiff => t("Différence précédente"),
             ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
             SelectNext => t("Ajouter l'occurrence suivante à la sélection"),
             SelectAllOcc => t("Sélectionner toutes les occurrences"),
@@ -165,6 +168,9 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::R, Cmd::MacroPlay),
     (CTRL, Key::Backslash, Cmd::Split),
     (Modifiers::NONE, Key::F8, Cmd::OtherView),
+    (CTRL_ALT, Key::C, Cmd::Compare),
+    (Modifiers::SHIFT, Key::F7, Cmd::PrevDiff),
+    (Modifiers::NONE, Key::F7, Cmd::NextDiff),
     (CTRL, Key::F2, Cmd::ToggleMark),
     (Modifiers::SHIFT, Key::F2, Cmd::PrevMark),
     (Modifiers::NONE, Key::F2, Cmd::NextMark),
@@ -185,6 +191,16 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::Num0, Cmd::ZoomReset),
     (Modifiers::NONE, Key::Escape, Cmd::Escape),
 ];
+
+/// Comparaison de deux onglets, affichés côte à côte (ancien à gauche).
+struct Compare {
+    old: u64,
+    new: u64,
+    /// Versions comparées : on recalcule quand l'un des deux change.
+    versions: (u64, u64),
+    at: f64,
+    hunks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+}
 
 /// Liste de complétion ouverte sous le curseur.
 struct Complete {
@@ -379,6 +395,7 @@ struct App {
     recording: Option<Vec<Step>>,
     macro_steps: Vec<Step>,
     complete: Option<Complete>,
+    compare: Option<Compare>,
     syms: Syms,
     /// uid -> version du buffer déjà copiée dans la sauvegarde de secours.
     backed: HashMap<u64, u64>,
@@ -457,6 +474,7 @@ impl App {
             recording: None,
             macro_steps: vec![],
             complete: None,
+            compare: None,
             syms: Syms::default(),
             backed: HashMap::new(),
             saver: None,
@@ -1015,6 +1033,73 @@ impl App {
         }
     }
 
+    fn toggle_compare(&mut self) {
+        if let Some(c) = self.compare.take() {
+            for d in self.docs.iter_mut().filter(|d| d.uid == c.old || d.uid == c.new) {
+                d.view.diff.clear();
+            }
+            return self.status = t("Comparaison terminée").into();
+        }
+        if self.docs.len() < 2 {
+            return self.status = t("Ouvrez un deuxième onglet à comparer").into();
+        }
+        // L'onglet de l'autre vue s'il y en a une, sinon celui de gauche (ou de droite pour le premier).
+        let new = self.doc().uid;
+        let old = self.other.unwrap_or_else(|| self.docs[if self.active == 0 { 1 } else { self.active - 1 }].uid);
+        (self.other, self.active_right) = (Some(old), true);
+        self.compare = Some(Compare { old, new, versions: (u64::MAX, u64::MAX), at: f64::MIN, hunks: vec![] });
+    }
+
+    /// Recalcule les différences quand l'un des deux documents a changé (au plus 3 fois par seconde).
+    fn update_compare(&mut self, now: f64) {
+        let Some(c) = &self.compare else { return };
+        let (Some(o), Some(n)) = (self.docs.iter().position(|d| d.uid == c.old), self.docs.iter().position(|d| d.uid == c.new)) else {
+            for d in &mut self.docs {
+                d.view.diff.clear();
+            }
+            return self.compare = None;
+        };
+        let versions = (self.docs[o].buf.version, self.docs[n].buf.version);
+        if versions == c.versions || now - c.at < 0.3 {
+            return;
+        }
+        let hunks = ops::line_diff(&self.docs[o].buf.text(), &self.docs[n].buf.text());
+        let (add, del, chg) = (Color32::from_rgb(80, 200, 120), Color32::from_rgb(235, 90, 90), Color32::from_rgb(230, 170, 60));
+        let side = |old: bool| {
+            hunks.iter().map(|(a, b)| {
+                let (mine, theirs) = if old { (a, b) } else { (b, a) };
+                let c = if theirs.is_empty() { if old { del } else { add } } else { chg };
+                (mine.start, mine.end, c)
+            }).collect::<Vec<_>>()
+        };
+        (self.docs[o].view.diff, self.docs[n].view.diff) = (side(true), side(false));
+        self.status = match hunks.len() {
+            0 => t("Fichiers identiques").into(),
+            k => tf!("{k} différence{} (F7 : suivante)", "{k} difference{} (F7: next)", if k > 1 { "s" } else { "" }),
+        };
+        self.compare = Some(Compare { versions, at: now, hunks, ..self.compare.take().unwrap() });
+    }
+
+    /// F7 / Maj+F7 : place les deux documents sur le bloc de différences suivant ou précédent.
+    fn goto_diff(&mut self, next: bool) {
+        let Some(c) = &self.compare else { return };
+        let me = self.doc().uid;
+        if me != c.old && me != c.new {
+            return;
+        }
+        let mine = |h: &(std::ops::Range<usize>, std::ops::Range<usize>)| if me == c.old { h.0.start } else { h.1.start };
+        let line = self.doc().buf.line_of(self.doc().buf.sel.head);
+        let h = if next { c.hunks.iter().find(|h| mine(h) > line) } else { c.hunks.iter().rev().find(|h| mine(h) < line) };
+        let Some((a, b)) = h.cloned() else { return self.status = t("Pas d'autre différence").into() };
+        for d in self.docs.iter_mut() {
+            let l = if d.uid == c.old { a.start } else if d.uid == c.new { b.start } else { continue };
+            let p = d.buf.line_start(l.min(d.buf.rope.len_lines() - 1));
+            d.buf.extra.clear();
+            d.buf.sel = Sel::caret(p);
+            d.view.scroll_to_caret = true;
+        }
+    }
+
     /// Mot à gauche du curseur : (début, texte).
     fn word_before_caret(&self) -> (usize, String) {
         let b = &self.doc().buf;
@@ -1346,6 +1431,8 @@ impl App {
             Cmd::ToggleLineNumbers => self.cfg.line_numbers ^= true,
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
             Cmd::Complete => self.start_completion(),
+            Cmd::Compare => self.toggle_compare(),
+            Cmd::NextDiff | Cmd::PrevDiff => self.goto_diff(cmd == Cmd::NextDiff),
             Cmd::Symbols => {
                 self.cfg.symbols ^= true;
                 if self.cfg.symbols {
@@ -1589,6 +1676,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.checkbox(&mut self.cfg.wrap, t("Retour automatique à la ligne"));
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
                 ui.checkbox(&mut self.cfg.symbols, Cmd::Symbols.label()).on_hover_text(format_shortcut(CTRL_SHIFT, Key::O));
+                item(ui, Cmd::Compare, cmds);
                 ui.menu_button(t("Pliage"), |ui| {
                     for c in [Cmd::Fold, Cmd::Unfold, Cmd::FoldAll, Cmd::UnfoldAll] {
                         item(ui, c, cmds);
@@ -2252,6 +2340,7 @@ impl App {
         if self.cfg.symbols {
             Panel::right("symbols").resizable(true).default_size(240.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.symbols_ui(ui));
         }
+        self.update_compare(ui.input(|i| i.time));
         CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
         self.windows(&ctx);
         self.completion_ui(&ctx);
@@ -2489,6 +2578,46 @@ mod tests {
         app.tab_action(&ctx, 0, TabAct::OtherView); // un seul onglet : un nouveau est créé
         assert_eq!(app.docs.len(), 2);
         assert_eq!(app.other, Some(uids[1]));
+    }
+
+    /// Comparaison : l'onglet précédent à gauche, couleurs sur les lignes qui diffèrent, F7 pour
+    /// aller d'un bloc à l'autre, recalcul après une modification, Ctrl+Alt+C pour finir.
+    #[test]
+    fn compare_tabs() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let key = |k: Key, m: Modifiers| vec![
+            egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m },
+            egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m },
+        ];
+        frame(&mut app, vec![]);
+        app.doc_mut().buf.set_text("a\nb\nc\nd\ne\nf", Sel::default());
+        app.new_doc();
+        app.doc_mut().buf.set_text("a\nB\nc\nd\nf\ng", Sel::default());
+        let (old, new) = (app.docs[0].uid, app.docs[1].uid);
+        frame(&mut app, key(Key::C, CTRL_ALT));
+        frame(&mut app, vec![]);
+        assert_eq!((app.other, app.doc().uid), (Some(old), new));
+        let lines = |app: &App, i: usize| app.docs[i].view.diff.iter().map(|d| (d.0, d.1)).collect::<Vec<_>>();
+        assert_eq!(lines(&app, 0), [(1, 2), (4, 5), (6, 6)]);
+        assert_eq!(lines(&app, 1), [(1, 2), (4, 4), (5, 6)]);
+        frame(&mut app, key(Key::F7, Modifiers::NONE));
+        frame(&mut app, key(Key::F7, Modifiers::NONE));
+        let line = |app: &App, i: usize| app.docs[i].buf.line_of(app.docs[i].buf.sel.head);
+        assert_eq!((line(&app, 0), line(&app, 1)), (4, 4));
+        frame(&mut app, key(Key::F7, Modifiers::SHIFT));
+        assert_eq!((line(&app, 0), line(&app, 1)), (1, 1));
+        // Le document de droite devient identique : plus aucune différence.
+        app.doc_mut().buf.set_text("a\nb\nc\nd\ne\nf", Sel::default());
+        app.compare.as_mut().unwrap().at = f64::MIN;
+        frame(&mut app, vec![]);
+        assert!(lines(&app, 0).is_empty() && lines(&app, 1).is_empty());
+        frame(&mut app, key(Key::C, CTRL_ALT));
+        assert!(app.compare.is_none());
     }
 
     /// Ctrl+Espace : liste des mots du document, flèche bas, Entrée ; puis un mot unique est

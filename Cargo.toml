@@ -1,6 +1,6 @@
 [package]
 name = "notefast"
-version = "0.9.0"
+version = "0.10.0"
 rust-version = "1.95"
 edition = "2024"
 authors = ["Alexis (acotinier)"]
@@ -19,6 +19,7 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-def
 syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
 # Seul `\n` est un saut de ligne (le texte est normalisé au chargement), comme dans Notepad++.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
+similar = "3.2.1"
 
 [profile.release]
 opt-level = 3

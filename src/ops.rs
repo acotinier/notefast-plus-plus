@@ -336,6 +336,15 @@ fn p_is_lower(p: Option<char>) -> bool {
     p.is_some_and(char::is_lowercase)
 }
 
+/// Différences ligne à ligne : les blocs qui diffèrent, en numéros de ligne (ancien, nouveau).
+/// Un côté vide est un ajout ou une suppression pure.
+pub fn line_diff(old: &str, new: &str) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), new.split('\n').collect());
+    // Au-delà d'une seconde, `similar` donne un résultat approché plutôt que de bloquer.
+    let d = similar::TextDiff::configure().timeout(std::time::Duration::from_secs(1)).diff_slices(&a, &b);
+    d.ops().iter().filter(|op| op.tag() != similar::DiffTag::Equal).map(|op| (op.old_range(), op.new_range())).collect()
+}
+
 /// Complétion de mots : les mots du texte qui commencent par `prefix` (casse exacte d'abord,
 /// puis sans tenir compte de la casse), sans doublon ni le préfixe lui-même, triés.
 pub fn completions(text: &str, prefix: &str) -> Vec<String> {
@@ -438,5 +447,12 @@ mod tests {
         let text = "let foobar = foo_baz(Foobar, food); foo fo 1foo";
         assert_eq!(completions(text, "foo"), ["foo_baz", "foobar", "food", "Foobar"]);
         assert!(completions(text, "zzz").is_empty());
+    }
+
+    #[test]
+    fn line_diffs() {
+        let d = line_diff("a\nb\nc\nd", "a\nB\nc\nd\ne");
+        assert_eq!(d, [(1..2, 1..2), (4..4, 4..5)]);
+        assert!(line_diff("x\ny", "x\ny").is_empty());
     }
 }
