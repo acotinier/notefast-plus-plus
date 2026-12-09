@@ -427,6 +427,19 @@ impl View {
         }
     }
 
+    pub fn folds(&self) -> &[(usize, usize)] {
+        &self.folds
+    }
+
+    /// Plis relus depuis la session : ceux qui ne tiennent plus (fichier modifié ailleurs) sont ignorés.
+    pub fn restore_folds(&mut self, buf: &Buffer, folds: Vec<(usize, usize)>) {
+        let n = buf.rope.len_lines();
+        let mut v: Vec<_> = folds.into_iter().filter(|&(s, e)| s < e && e < n).collect();
+        v.sort();
+        v.dedup_by(|b, a| b.0 <= a.1); // disjoints
+        self.set_folds(v);
+    }
+
     pub fn unfold_all(&mut self) {
         self.set_folds(vec![]);
     }
@@ -1308,6 +1321,9 @@ fn b() {}
         assert_eq!(v.total_rows(), buf.rope.len_lines());
 
         v.fold_all(&mut buf);
+        assert_eq!(v.folds, vec![(2, 7)]);
+        // Session relue : plis invalides, chevauchants ou hors du fichier ignorés.
+        v.restore_folds(&buf, vec![(5, 3), (3, 4), (2, 7), (100, 200)]);
         assert_eq!(v.folds, vec![(2, 7)]);
         v.unfold_all();
         assert_eq!(v.total_rows(), buf.rope.len_lines());

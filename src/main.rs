@@ -200,6 +200,8 @@ struct SessDoc {
     caret: usize,
     encoding: Encoding,
     eol: Eol,
+    marks: Vec<usize>,
+    folds: Vec<(usize, usize)>,
 }
 
 fn data_dir() -> PathBuf {
@@ -414,6 +416,11 @@ impl App {
             _ => sd.lang,
         };
         d.buf.sel = Sel::caret(sd.caret.min(d.buf.len()));
+        let n = d.buf.rope.len_lines();
+        d.view.marks = sd.marks.into_iter().filter(|&m| m < n).collect();
+        d.view.marks.sort();
+        d.view.marks.dedup();
+        d.view.restore_folds(&d.buf, sd.folds);
         d.view.scroll_to_caret = true;
         self.docs.push(d);
     }
@@ -449,7 +456,8 @@ impl App {
                 active = docs.len();
             }
             let (untitled, lang, caret) = (d.untitled, d.lang.clone(), d.buf.sel.head);
-            docs.push(SessDoc { path: d.path.clone(), backup, untitled, lang, caret, encoding: d.encoding, eol: d.eol });
+            let (marks, folds) = (d.view.marks.clone(), d.view.folds().to_vec());
+            docs.push(SessDoc { path: d.path.clone(), backup, untitled, lang, caret, encoding: d.encoding, eol: d.eol, marks, folds });
         }
         self.cfg.docs = docs;
         self.cfg.active = active;
@@ -1715,7 +1723,7 @@ impl eframe::App for App {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (self.active, self.cfg.hot_exit).hash(&mut h);
             for d in &self.docs {
-                (d.uid, d.buf.version, d.dirty(), &d.path, &d.lang).hash(&mut h);
+                (d.uid, d.buf.version, d.dirty(), &d.path, &d.lang, &d.view.marks, d.view.folds()).hash(&mut h);
             }
             let sig = h.finish();
             if sig != self.session_sig {
