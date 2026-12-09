@@ -46,10 +46,10 @@ enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleWrap, ToggleLineNumbers, ToggleAutoClose,
     SelectNext, SelectAllOcc, CursorUp, CursorDown,
     ToggleMark, NextMark, PrevMark, ClearMarks,
-    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
+    Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    CodeShot, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -60,8 +60,8 @@ impl Cmd {
             New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, ReopenClosed, NextTab, PrevTab, Find, Replace, FindInFiles, FindNext,
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
-            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -118,6 +118,7 @@ impl Cmd {
             KeyBindings => t("Raccourcis clavier…"),
             Print => t("Imprimer…"),
             ExportHtml => t("Exporter en HTML…"),
+            ExportPdf => t("Exporter en PDF…"),
             NextDiff => t("Différence suivante"),
             PrevDiff => t("Différence précédente"),
             ToggleAutoClose => t("Fermeture automatique des parenthèses et guillemets"),
@@ -144,6 +145,8 @@ impl Cmd {
             ColumnEditor => t("Édition en colonne…"),
             OpenFolder => t("Ouvrir un dossier…"),
             CodeShot => t("Capture de code…"),
+            MdPreview => t("Aperçu Markdown"),
+            HexView => t("Vue hexadécimale"),
             ToggleFolder => t("Panneau dossier"),
             InsertDate => t("Insérer la date et l'heure"),
             FullScreen => t("Plein écran"),
@@ -247,6 +250,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::ALT, Key::Num0, Cmd::FoldAll),
     (CTRL_SHIFT, Key::F, Cmd::FindInFiles),
     (CTRL, Key::F, Cmd::Find),
+    (CTRL_SHIFT, Key::H, Cmd::HexView),
     (CTRL, Key::H, Cmd::Replace),
     (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
     (Modifiers::SHIFT, Key::F3, Cmd::FindPrev),
@@ -265,6 +269,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::B, Cmd::GotoBrace),
     (CTRL_SHIFT, Key::E, Cmd::ToggleFolder),
     (CTRL_SHIFT, Key::K, Cmd::CodeShot),
+    (CTRL_SHIFT, Key::M, Cmd::MdPreview),
     (Modifiers::ALT, Key::C, Cmd::ColumnEditor),
     (Modifiers::NONE, Key::F5, Cmd::InsertDate),
     (Modifiers::NONE, Key::F11, Cmd::FullScreen),
@@ -364,6 +369,7 @@ struct Config {
     indent_guides: bool,
     show_ws: bool,
     minimap: bool,
+    md_preview: bool,
     /// Panneau dossier : sa racine, et s'il est affiché.
     folder: Option<PathBuf>,
     folder_open: bool,
@@ -375,7 +381,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
     }
 }
 
@@ -526,6 +532,14 @@ struct App {
     tree: tree::Tree,
     shot: Option<shot::Shot>,
     shot_open: bool,
+    /// Aperçu Markdown : (onglet, version du texte), le texte, le cache du rendu.
+    md: ((u64, u64), String),
+    md_cache: egui_commonmark::CommonMarkCache,
+    /// Export PDF en cours (navigateur sans fenêtre) : son message de fin.
+    pdf: Option<std::sync::mpsc::Receiver<String>>,
+    /// Onglets affichés en hexadécimal, et les octets du texte non enregistré (onglet, version).
+    hex: std::collections::HashSet<u64>,
+    hex_bytes: ((u64, u64), Arc<Vec<u8>>),
     status: String,
     /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
     status_seen: (String, f64),
@@ -645,6 +659,11 @@ impl App {
             tree: tree::Tree::default(),
             shot: None,
             shot_open: false,
+            md: ((0, u64::MAX), String::new()),
+            md_cache: Default::default(),
+            pdf: None,
+            hex: Default::default(),
+            hex_bytes: ((0, u64::MAX), Default::default()),
             status: String::new(),
             status_seen: (String::new(), 0.0),
             closed: vec![],
@@ -1706,6 +1725,89 @@ impl App {
         self.shot = Some(sh);
     }
 
+/// Aperçu du Markdown de l'onglet actif, refait seulement quand le texte change.
+    fn md_ui(&mut self, ui: &mut egui::Ui) {
+        let d = self.doc();
+        let key = (d.uid, d.buf.version);
+        let base = d.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
+        if self.md.0 != key {
+            self.md = (key, self.doc().buf.text());
+        }
+        egui_commonmark::CommonMarkViewer::new().render_html_fn(Some(&md_html)).show_scrollable(egui::Id::unique(("md", key.0)), ui, &mut self.md_cache, &egui_commonmark::CommonMarkScrollOptions::default().viewport_cache(true), &self.md.1);
+        // Les liens cliqués reviennent à la fenêtre : adresses web au navigateur, fichiers voisins dans un onglet.
+        let urls: Vec<String> = ui.ctx().output_mut(|o| {
+            let mut urls = vec![];
+            o.commands.retain(|c| match c {
+                egui::OutputCommand::OpenUrl(u) => {
+                    urls.push(u.url.clone());
+                    false
+                }
+                _ => true,
+            });
+            urls
+        });
+        for u in urls {
+            if let Some(path) = md_link(&u, base.as_deref()) {
+                match path {
+                    Ok(web) => _ = std::process::Command::new("explorer").arg(web).spawn(),
+                    Err(file) => self.open_path(&file),
+                }
+            }
+        }
+    }
+
+/// Octets du fichier, 16 par ligne : position, hexadécimal, caractères. En lecture seule.
+    /// Fichier enregistré : lu sur le disque, seulement les lignes visibles (un fichier énorme
+    /// s'affiche tout de suite). Sinon : le texte tel qu'il serait enregistré.
+    fn hex_ui(&mut self, ui: &mut egui::Ui, i: usize) {
+        use std::io::{Read, Seek};
+        let pal = self.pal();
+        let d = &self.docs[i];
+        let disk = d.path.clone().filter(|p| !d.dirty() && p.is_file());
+        let d_uid = d.uid;
+        if disk.is_none() && self.hex_bytes.0 != (d.uid, d.buf.version) {
+            let b = doc::encode_rope(&d.buf.rope, d.eol, d.encoding).unwrap_or_default();
+            self.hex_bytes = ((d.uid, d.buf.version), Arc::new(b));
+        }
+        let mem = self.hex_bytes.1.clone();
+        let len = disk.as_ref().map_or(mem.len() as u64, |p| std::fs::metadata(p).map_or(0, |m| m.len()));
+        let font = egui::FontId::monospace(self.cfg.font_size);
+        let (cw, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+        egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            let src = if disk.is_some() { t("fichier sur le disque") } else { t("texte non enregistré, encodé comme à l'enregistrement") };
+            ui.label(RichText::new(tf!("Lecture seule · {} octets · {}", "Read-only · {} bytes · {}", len, src)).color(pal.muted).small());
+            ui.add_space(4.0);
+            let mut file = disk.as_ref().and_then(|p| std::fs::File::open(p).ok());
+            let rows = len.div_ceil(16) as usize;
+            // show_rows compte l'espacement entre éléments dans la hauteur d'une ligne.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ScrollArea::both().id_salt(("hex", d_uid)).auto_shrink(false).show_rows(ui, row_h, rows, |ui, range| {
+                let start = range.start as u64 * 16;
+                let n = ((range.end - range.start) * 16).min((len - start.min(len)) as usize);
+                let chunk: Vec<u8> = match file.as_mut() {
+                    Some(f) => {
+                        let mut buf = vec![0; n];
+                        let got = f.seek(std::io::SeekFrom::Start(start)).and_then(|_| f.read(&mut buf)).unwrap_or(0);
+                        buf.truncate(got);
+                        buf
+                    }
+                    None => mem[start as usize..start as usize + n].to_vec(),
+                };
+                let (rect, _) = ui.allocate_exact_size(vec2(cw * 78.0, row_h * (range.end - range.start) as f32), Sense::hover());
+                let p = ui.painter();
+                for (k, row) in chunk.chunks(16).enumerate() {
+                    let y = rect.top() + k as f32 * row_h;
+                    let at = |col: f32| pos2(rect.left() + col * cw, y);
+                    p.text(at(0.0), egui::Align2::LEFT_TOP, format!("{:08X}", start + k as u64 * 16), font.clone(), pal.muted);
+                    let (hex, ascii) = hex_row(row);
+                    p.text(at(10.0), egui::Align2::LEFT_TOP, hex, font.clone(), pal.fg);
+                    p.text(at(61.0), egui::Align2::LEFT_TOP, ascii, font.clone(), pal.muted);
+                }
+            });
+        });
+    }
+
     fn folder_ui(&mut self, ui: &mut egui::Ui, root: &Path) {
         let pal = self.pal();
         ui.horizontal(|ui| {
@@ -1998,11 +2100,18 @@ impl App {
             Cmd::ToggleWhitespace => self.cfg.show_ws ^= true,
             Cmd::ToggleIndentGuides => self.cfg.indent_guides ^= true,
             Cmd::ToggleMinimap => self.cfg.minimap ^= true,
+            Cmd::MdPreview => self.cfg.md_preview ^= true,
+            Cmd::HexView => {
+                let uid = self.doc().uid;
+                if !self.hex.remove(&uid) {
+                    self.hex.insert(uid);
+                }
+            }
             Cmd::ToggleAutoClose => self.cfg.auto_close ^= true,
             Cmd::Complete => self.start_completion(),
             Cmd::Compare => self.toggle_compare(),
             Cmd::KeyBindings => self.keys_ui.open = true,
-            Cmd::Print | Cmd::ExportHtml => self.export(cmd == Cmd::Print),
+            Cmd::Print | Cmd::ExportHtml | Cmd::ExportPdf => self.export(ctx, cmd),
             Cmd::NextDiff | Cmd::PrevDiff => self.goto_diff(cmd == Cmd::NextDiff),
             Cmd::CodeShot => {
                 // La sélection, sinon le bloc (fonction…) qui commence sur la ligne du curseur, sinon le document.
@@ -2215,6 +2324,7 @@ impl App {
                 item(ui, Cmd::SaveAll, cmds);
                 ui.separator();
                 item(ui, Cmd::ExportHtml, cmds);
+                item(ui, Cmd::ExportPdf, cmds);
                 item(ui, Cmd::Print, cmds);
                 ui.separator();
                 item(ui, Cmd::Close, cmds);
@@ -2306,6 +2416,11 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
                 ui.checkbox(&mut self.cfg.indent_guides, Cmd::ToggleIndentGuides.label());
                 ui.checkbox(&mut self.cfg.minimap, Cmd::ToggleMinimap.label());
+                let mut hex = self.hex.contains(&self.doc().uid);
+                if ui.checkbox(&mut hex, Cmd::HexView.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::HexView)).changed() {
+                    cmds.push(Cmd::HexView);
+                }
+                ui.checkbox(&mut self.cfg.md_preview, Cmd::MdPreview.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::MdPreview));
                 ui.checkbox(&mut self.cfg.show_ws, Cmd::ToggleWhitespace.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::ToggleWhitespace));
                 let mut folder = self.cfg.folder_open && self.cfg.folder.is_some();
                 if ui.checkbox(&mut folder, Cmd::ToggleFolder.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::ToggleFolder)).changed() {
@@ -2697,6 +2812,9 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
     }
 
     fn show_doc(&mut self, ui: &mut egui::Ui, i: usize) {
+        if self.hex.contains(&self.docs[i].uid) {
+            return self.hex_ui(ui, i);
+        }
         let theme = self.applied.as_ref().unwrap().0.clone();
         let d = &mut self.docs[i];
         if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
@@ -2789,20 +2907,29 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
 
     /// Imprimer : la page HTML coloriée (thème clair) s'ouvre dans le navigateur, qui lance
     /// l'impression. Exporter : la même page aux couleurs du thème, enregistrée où l'on veut.
-    fn export(&mut self, print: bool) {
+    fn export(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        let (print, pdf) = (cmd == Cmd::Print, cmd == Cmd::ExportPdf);
+        let browser = chromium();
+        if pdf && browser.is_none() {
+            // Ni Edge ni Chrome : l'impression du navigateur propose « Enregistrer en PDF ».
+            self.export(ctx, Cmd::Print);
+            return self.status = t("Edge ou Chrome introuvable : choisissez « Enregistrer en PDF » dans l'impression").into();
+        }
         let d = self.doc();
         if d.buf.rope.len_bytes() > 20 << 20 {
             return self.status = t("Fichier trop gros pour l'impression (20 Mo au plus)").into();
         }
         let title = d.path.as_ref().map_or_else(|| d.title(), |p| p.display().to_string());
-        let theme = if print { self.themes.get("GitHub") } else { self.applied.as_ref().unwrap().0.clone() };
+        // Sur papier, un thème clair quel que soit celui de l'éditeur.
+        let theme = if print || pdf { self.themes.get("GitHub") } else { self.applied.as_ref().unwrap().0.clone() };
         let d = self.doc();
         let html = export::html(&d.buf.text(), &title, &self.syntaxes, &d.lang, &theme, print);
         let dest = if print {
             Some(std::env::temp_dir().join(format!("notefast-print-{}.html", d.uid)))
         } else {
-            let name = format!("{}.html", d.title());
-            let dlg = FileDialog::new().set_file_name(&name).add_filter("HTML", &["html", "htm"]);
+            let (ext, filter, exts): (_, _, &[&str]) = if pdf { ("pdf", "PDF", &["pdf"]) } else { ("html", "HTML", &["html", "htm"]) };
+            let name = format!("{}.{ext}", d.title());
+            let dlg = FileDialog::new().set_file_name(&name).add_filter(filter, exts);
             match d.path.as_ref().and_then(|p| p.parent()) {
                 Some(dir) => dlg.set_directory(dir),
                 None => dlg,
@@ -2810,6 +2937,26 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             .save_file()
         };
         let Some(dest) = dest else { return };
+        if let (true, Some(exe)) = (pdf, browser) {
+            let page = std::env::temp_dir().join(format!("notefast-pdf-{}.html", d.uid));
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pdf = Some(rx);
+            self.status = t("Export PDF en cours…").into();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let msg = match std::fs::write(&page, html).map_err(|e| e.to_string()).and_then(|()| print_pdf(&exe, &page, &dest)) {
+                    Ok(()) => {
+                        let _ = std::process::Command::new("explorer").arg(&dest).spawn();
+                        tf!("Exporté : {}", "Exported: {}", dest.display())
+                    }
+                    Err(e) => tf!("Échec de l'export PDF : {e}", "PDF export failed: {e}"),
+                };
+                let _ = std::fs::remove_file(&page);
+                let _ = tx.send(msg);
+                ctx.request_repaint();
+            });
+            return;
+        }
         match std::fs::write(&dest, html) {
             Ok(()) if print => {
                 let _ = std::process::Command::new("explorer").arg(&dest).spawn();
@@ -3293,11 +3440,19 @@ impl App {
         let st = Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 5))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
         ui.painter().hline(st.response.rect.x_range(), st.response.rect.top(), Stroke::new(1.0, pal.border));
         self.poll_results();
+        if let Some(m) = self.pdf.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.status = m;
+            self.pdf = None;
+        }
         if self.results.open {
             Panel::bottom("results").resizable(true).default_size(220.0).min_size(80.0).frame(bar(egui::Margin::symmetric(8, 4))).show(ui, |ui| self.results_ui(ui));
         }
         if let (true, Some(root)) = (self.cfg.folder_open, self.cfg.folder.clone()) {
             Panel::left("folder").resizable(true).default_size(230.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.folder_ui(ui, &root));
+        }
+        if self.cfg.md_preview && is_markdown(&self.doc().lang) {
+            let fr = egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::symmetric(18, 10));
+            Panel::right("md").resizable(true).default_size(ui.available_width() * 0.45).min_size(200.0).frame(fr).show(ui, |ui| self.md_ui(ui));
         }
         if self.cfg.symbols {
             Panel::right("symbols").resizable(true).default_size(240.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.symbols_ui(ui));
@@ -3542,6 +3697,99 @@ fn on_screen(x: f32, y: f32, w: f32) -> bool {
     x + w - 100.0 > vx && x + 100.0 < vx + vw && y >= vy - 10.0 && y + 40.0 < vy + vh
 }
 
+/// Bloc HTML d'un Markdown (fréquent dans les README) : son texte sans les balises, en titre
+/// pour <h1>…<h3>. ponytail: pas de moteur HTML ; les images n'apparaissent pas.
+fn md_html(ui: &mut egui::Ui, html: &str) {
+    let text = strip_tags(html);
+    if text.is_empty() {
+        return;
+    }
+    let lower = html.to_lowercase();
+    match ["<h1", "<h2", "<h3"].iter().any(|h| lower.contains(h)) {
+        true => _ = ui.heading(text),
+        false => _ = ui.label(text),
+    }
+}
+
+fn strip_tags(html: &str) -> String {
+    let html = html.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n");
+    let (mut out, mut tag) = (String::new(), false);
+    for c in html.chars() {
+        match c {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+    out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// Edge ou Chrome, qui savent imprimer une page en PDF sans fenêtre.
+fn chromium() -> Option<PathBuf> {
+    [
+        ("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
+        ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+        ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+        ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+        ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+    ]
+    .iter()
+    .filter_map(|(var, rel)| Some(PathBuf::from(std::env::var_os(var)?).join(rel)))
+    .find(|p| p.is_file())
+}
+
+/// La page HTML en PDF, sans en-tête ni pied de page du navigateur.
+fn print_pdf(exe: &Path, page: &Path, out: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // Profil à part : sinon la commande rejoint un navigateur déjà ouvert et ne fait rien.
+    let profile = std::env::temp_dir().join("notefast-pdf-profile");
+    let _ = std::fs::remove_file(out);
+    let st = std::process::Command::new(exe)
+        .args(["--headless", "--disable-gpu", "--no-first-run", "--no-pdf-header-footer", "--print-to-pdf-no-header"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!("--print-to-pdf={}", out.display()))
+        .arg(format!("file:///{}", page.display().to_string().replace('\\', "/")))
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|e| e.to_string())?;
+    match out.metadata() {
+        Ok(m) if m.len() > 0 => Ok(()),
+        _ => Err(format!("{st}")),
+    }
+}
+
+/// Une ligne de la vue hexadécimale : « 48 65 … » (espace de plus au milieu) et les caractères
+/// imprimables, un point pour les autres.
+fn hex_row(row: &[u8]) -> (String, String) {
+    let mut hex = String::with_capacity(50);
+    for (i, b) in row.iter().enumerate() {
+        hex += &format!("{}{b:02X}", if i == 0 { "" } else if i == 8 { "  " } else { " " });
+    }
+    let ascii = row.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
+    (hex, ascii)
+}
+
+fn is_markdown(lang: &str) -> bool {
+    lang.to_lowercase().starts_with("markdown")
+}
+
+/// Lien de l'aperçu Markdown : Ok(adresse web) pour le navigateur, Err(fichier) à ouvrir dans un
+/// onglet (relatif au document, sans ancre). Rien d'autre : un lien ne lance pas de programme.
+fn md_link(url: &str, base: Option<&Path>) -> Option<Result<String, PathBuf>> {
+    let lower = url.to_lowercase();
+    if ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+        return Some(Ok(url.to_string()));
+    }
+    if url.starts_with('#') || lower.contains(':') && !lower.starts_with("file:") {
+        return None;
+    }
+    let rel = url.trim_start_matches("file:///").split(['#', '?']).next()?.replace("%20", " ");
+    let p = base.map_or_else(|| PathBuf::from(&rel), |b| b.join(&rel));
+    p.is_file().then_some(Err(p))
+}
+
 fn main() -> eframe::Result {
     // Appelé par l'installeur : intégration à l'Explorateur, puis on quitte sans fenêtre.
     match std::env::args().nth(1).as_deref() {
@@ -3596,6 +3844,44 @@ mod tests {
     use super::*;
 
     /// egui ignore Maj/Alt en trop : un raccourci doit précéder ses variantes moins spécifiques.
+    #[test]
+    #[ignore = "lance Edge ou Chrome"]
+    fn pdf_through_the_browser() {
+        let Some(exe) = chromium() else { return };
+        let dir = std::env::temp_dir();
+        let (page, out) = (dir.join("nf_test.html"), dir.join("nf_test.pdf"));
+        let ss = two_face::syntax::extra_newlines();
+        let th = &syntect::highlighting::ThemeSet::load_defaults().themes["InspiredGitHub"];
+        std::fs::write(&page, export::html(include_str!("tree.rs"), "tree.rs", &ss, "Rust", th, false)).unwrap();
+        print_pdf(&exe, &page, &out).unwrap();
+        assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn hex_rows() {
+        assert_eq!(hex_row(b"Hello\n\x00\xffABCDEFGH"), ("48 65 6C 6C 6F 0A 00 FF  41 42 43 44 45 46 47 48".into(), "Hello...ABCDEFGH".into()));
+        assert_eq!(hex_row(b"a"), ("61".into(), "a".into()));
+    }
+
+    #[test]
+    fn html_in_markdown() {
+        assert_eq!(strip_tags("<p align=\"center\">\nA fast<br>editor &amp; more\n</p>"), "A fast\neditor & more");
+        assert_eq!(strip_tags("<p><img src=\"a.png\" alt=\"x\"></p>"), "");
+    }
+
+    #[test]
+    fn markdown_links() {
+        let dir = std::env::temp_dir().join(format!("nf_md_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.md"), "x").unwrap();
+        assert_eq!(md_link("https://a.b/c", Some(&dir)), Some(Ok("https://a.b/c".into())));
+        assert_eq!(md_link("b.md#part", Some(&dir)), Some(Err(dir.join("b.md"))));
+        assert_eq!(md_link("missing.md", Some(&dir)), None);
+        assert_eq!(md_link("C:/Windows/System32/calc.exe", Some(&dir)), None);
+        assert_eq!(md_link("#anchor", Some(&dir)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn shortcuts_most_specific_first() {
         let map: Vec<_> = SHORTCUTS.to_vec();
