@@ -345,6 +345,23 @@ pub fn line_diff(old: &str, new: &str) -> Vec<(std::ops::Range<usize>, std::ops:
     d.ops().iter().filter(|op| op.tag() != similar::DiffTag::Equal).map(|op| (op.old_range(), op.new_range())).collect()
 }
 
+/// Ligne de l'autre côté qui correspond à la ligne `l` (côté ancien si `old`), d'après les
+/// blocs de `line_diff`.
+pub fn map_line(hunks: &[(std::ops::Range<usize>, std::ops::Range<usize>)], l: usize, old: bool) -> usize {
+    let mut shift = 0isize;
+    for (a, b) in hunks {
+        let (mine, theirs) = if old { (a, b) } else { (b, a) };
+        if mine.start > l {
+            break;
+        }
+        if l < mine.end {
+            return theirs.start + (l - mine.start).min(theirs.len().saturating_sub(1));
+        }
+        shift = theirs.end as isize - mine.end as isize;
+    }
+    (l as isize + shift).max(0) as usize
+}
+
 /// Complétion de mots : les mots du texte qui commencent par `prefix` (casse exacte d'abord,
 /// puis sans tenir compte de la casse), sans doublon ni le préfixe lui-même, triés.
 pub fn completions(text: &str, prefix: &str) -> Vec<String> {
@@ -454,5 +471,12 @@ mod tests {
         let d = line_diff("a\nb\nc\nd", "a\nB\nc\nd\ne");
         assert_eq!(d, [(1..2, 1..2), (4..4, 4..5)]);
         assert!(line_diff("x\ny", "x\ny").is_empty());
+    }
+
+    #[test]
+    fn mapped_lines() {
+        let h = line_diff("a\nb\nc\nd", "x\ny\na\nb\nd");
+        assert_eq!((map_line(&h, 1, true), map_line(&h, 3, true), map_line(&h, 4, false)), (3, 4, 3));
+        assert_eq!(map_line(&h, 0, false), 0);
     }
 }

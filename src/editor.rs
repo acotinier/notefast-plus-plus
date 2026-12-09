@@ -307,6 +307,19 @@ impl View {
     }
 
     /// Première rangée de la ligne `l`.
+    /// Première ligne visible : sert à faire défiler deux vues ensemble (comparaison).
+    pub fn top_line(&self) -> usize {
+        self.line_of_row(self.scroll_y.max(0.0) as usize).0
+    }
+
+    pub fn set_top_line(&mut self, l: usize) {
+        if !self.mapped() || self.prefix_ok {
+            // Même limite que l'affichage, pour que `top_line` rende ensuite cette ligne.
+            let max = self.total_rows().saturating_sub(self.rows_visible);
+            self.scroll_y = self.row_of_line(l.min(self.dlen.len() - 1)).min(max) as f64;
+        }
+    }
+
     fn row_of_line(&self, l: usize) -> usize {
         if self.mapped() { self.wrap_prefix[l] } else { l }
     }

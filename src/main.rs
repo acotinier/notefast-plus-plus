@@ -260,6 +260,8 @@ struct Compare {
     versions: (u64, u64),
     at: f64,
     hunks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    /// Premières lignes visibles (ancien, nouveau) à l'image précédente.
+    tops: (usize, usize),
 }
 
 #[derive(Default)]
@@ -1120,7 +1122,7 @@ impl App {
         let new = self.doc().uid;
         let old = self.other.unwrap_or_else(|| self.docs[if self.active == 0 { 1 } else { self.active - 1 }].uid);
         (self.other, self.active_right) = (Some(old), true);
-        self.compare = Some(Compare { old, new, versions: (u64::MAX, u64::MAX), at: f64::MIN, hunks: vec![] });
+        self.compare = Some(Compare { old, new, versions: (u64::MAX, u64::MAX), at: f64::MIN, hunks: vec![], tops: (0, 0) });
     }
 
     /// Recalcule les différences quand l'un des deux documents a changé (au plus 3 fois par seconde).
@@ -1151,6 +1153,27 @@ impl App {
             k => tf!("{k} différence{} (F7 : suivante)", "{k} difference{} (F7: next)", if k > 1 { "s" } else { "" }),
         };
         self.compare = Some(Compare { versions, at: now, hunks, ..self.compare.take().unwrap() });
+    }
+
+    /// Comparaison : le côté qui a défilé entraîne l'autre, ligne pour ligne d'après les blocs.
+    fn sync_compare_scroll(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.compare else { return };
+        let (Some(o), Some(n)) = (self.docs.iter().position(|d| d.uid == c.old), self.docs.iter().position(|d| d.uid == c.new)) else { return };
+        let tops = (self.docs[o].view.top_line(), self.docs[n].view.top_line());
+        let (hunks, prev) = (c.hunks.clone(), c.tops);
+        let tops = if tops.0 != prev.0 && tops.1 == prev.1 {
+            let l = ops::map_line(&hunks, tops.0, true);
+            self.docs[n].view.set_top_line(l);
+            (tops.0, self.docs[n].view.top_line())
+        } else if tops.1 != prev.1 {
+            let l = ops::map_line(&hunks, tops.1, false);
+            self.docs[o].view.set_top_line(l);
+            (self.docs[o].view.top_line(), tops.1)
+        } else {
+            return;
+        };
+        self.compare.as_mut().unwrap().tops = tops;
+        ctx.request_repaint();
     }
 
     /// F7 / Maj+F7 : place les deux documents sur le bloc de différences suivant ou précédent.
@@ -2137,6 +2160,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         // Le panneau actif est marqué d'un liseré en haut.
         let act = if self.active_right { right } else { left };
         ui.painter().hline(act.x_range(), act.top() + 1.0, Stroke::new(2.0, pal.accent));
+        self.sync_compare_scroll(ui.ctx());
         // Clic dans l'autre panneau : il prend le focus (pris en compte à l'image suivante).
         if ui.memory(|m| m.has_focus(editor_id(self.docs[o].uid))) {
             self.active = o;
@@ -2794,8 +2818,21 @@ mod tests {
         assert_eq!((line(&app, 0), line(&app, 1)), (4, 4));
         frame(&mut app, key(Key::F7, Modifiers::SHIFT));
         assert_eq!((line(&app, 0), line(&app, 1)), (1, 1));
+        // Défilement synchronisé : 3 lignes ajoutées en tête à droite, la gauche suit décalée.
+        let long: String = (0..300).map(|i| format!("l{i}\n")).collect();
+        app.docs[0].buf.set_text(&long, Sel::default());
+        app.doc_mut().buf.set_text(&format!("x\ny\nz\n{long}"), Sel::default());
+        app.compare.as_mut().unwrap().at = f64::MIN;
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        app.docs[1].view.set_top_line(103);
+        frame(&mut app, vec![]);
+        assert_eq!(app.docs[0].view.top_line(), 100);
+        app.docs[0].view.set_top_line(50);
+        frame(&mut app, vec![]);
+        assert_eq!(app.docs[1].view.top_line(), 53);
         // Le document de droite devient identique : plus aucune différence.
-        app.doc_mut().buf.set_text("a\nb\nc\nd\ne\nf", Sel::default());
+        app.doc_mut().buf.set_text(&long, Sel::default());
         app.compare.as_mut().unwrap().at = f64::MIN;
         frame(&mut app, vec![]);
         assert!(lines(&app, 0).is_empty() && lines(&app, 1).is_empty());
