@@ -18,7 +18,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 
 - **Large files**: the text lives in a rope, and only visible lines are drawn. Syntax highlighting runs on a background thread, so the UI never waits for it.
 - **Syntax highlighting** for about 230 languages, detected from the file name or the first line.
-- **19 themes**, 13 dark and 6 light: Ocean, One Dark, Dracula, Monokai, Nord, Catppuccin, Gruvbox, Solarized, GitHub and more. The whole UI follows the theme, not only the text.
+- **19 themes**, 13 dark and 6 light: Ocean, One Dark, Dracula, Monokai, Nord, Catppuccin, Gruvbox, Solarized, GitHub and more. The whole UI follows the theme, not only the text. View > Theme > "Follow Windows" switches between a dark and a light theme of your choice when Windows changes mode.
 - **Command palette** (`Ctrl+Shift+P`): every command, theme and language in one fuzzy search.
 - **Go to anything** (`Ctrl+P`): open tabs and recent files, or `:123` to jump to a line.
 - **Multi-cursor**:
@@ -69,6 +69,9 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **Spell checking** with the dictionaries that come with Windows (nothing to download): mistakes in plain text, Markdown and LaTeX get a red wavy underline; right-click one for suggestions or to add the word to the dictionary. In code, only comments and strings are checked, and words that look like code (`camelCase`, `snake_case`, paths, `ALL_CAPS`) are left alone. Settings > Spelling picks the language (the interface language by default), turns off the code part, or turns it all off.
 - **Print, export to PDF and HTML** (File menu): the document with its colors and line numbers. Print opens the page in your browser with the print dialog, so you get its preview and margins. Export to PDF writes the file directly, through Edge or Chrome without opening a window, with no header or footer. Print and PDF use a light theme; HTML export uses the current one.
 - **Markdown preview** (`Ctrl+Shift+M`, View menu): Markdown files get a rendered view beside the text, updated as you type: headings, lists, tables, quotes, task lists, and code blocks colored like in the editor. The preview scrolls along with the text. Web links open in your browser, links to other files open them in a tab. HTML blocks show their text; images are not shown.
+- **File history** (`Ctrl+Alt+H`, File menu): every save keeps a copy of the file, the last 50 versions, without Git or any setup. Pick a version to open it, compare it side by side with the current text, or restore it (`Ctrl+Z` undoes). Files over 10 MB are not copied.
+- **Table view for CSV and TSV** (`Ctrl+Alt+T`, View menu): the rows as aligned, colored columns with a header and line numbers. The separator is detected (comma, semicolon as in French Excel exports, or tab), and quoted fields with commas or line breaks are understood. Click a header to sort (numbers as numbers, the file keeps its order); double-click a cell to edit it, and only that cell changes in the file, quoted if needed.
+- **Quick note** (`Ctrl+Alt+N`, from any program): while Notefast++ is running, even minimized, `Ctrl+Alt+N` brings it up on a note with the caret at the end. Type, then press `Ctrl+Alt+N` again: the note is saved and the window minimized. The note saves itself whenever you leave the window, too.
 - **Hex editor** (`Ctrl+Shift+H`, View menu): the bytes of the file, 16 per line, with offsets and the printable characters. A saved file is read from disk, only the lines on screen, so even a huge binary opens at once. Type hex digits to overwrite bytes, or characters after `Tab` switches to the right column; changed bytes are highlighted, `Ctrl+Z` undoes, and `Ctrl+S` writes them in place without rewriting the file. Closing or leaving the view with changes asks first. An unsaved tab shows its text as it would be saved, read-only.
 - **Windows integration** (Settings > Windows Integration): "Edit with Notefast++" in the Explorer right-click menu, and Notefast++ in "Open with" for text and code files, for your account only (no admin rights). The window opens where you left it.
 - **Updates in one click**: a button in the status bar when a new version is out; it downloads, verifies, replaces the exe and restarts with your tabs.
@@ -88,6 +91,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 <img src="docs/codeshot.png" alt="Code screenshot settings" width="49%">
 <img src="docs/markdown.png" alt="Markdown preview" width="49%">
 <img src="docs/hex.png" alt="Hex view" width="49%">
+<img src="docs/table.png" alt="CSV table view" width="49%">
 </p>
 
 ## Performance
@@ -130,6 +134,8 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+Shift+E` | Folder panel |
 | `Ctrl+Shift+K` | Code screenshot |
 | `Ctrl+Shift+M` / `Ctrl+Shift+H` | Markdown preview / hex editor |
+| `Ctrl+Alt+T` / `Ctrl+Alt+H` | Table view (CSV, TSV) / file history |
+| `Ctrl+Alt+N` | Quick note, from any program |
 | `Alt+C` | Column editor |
 | `Ctrl+B` | Go to matching bracket |
 | `F5` / `F11` | Insert date and time / full screen |
