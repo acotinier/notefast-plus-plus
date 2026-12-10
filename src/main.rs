@@ -5,6 +5,8 @@
 // ponytail: pas de plugins ; macros sans la souris ; pliage par indentation ; vue scindée en deux moitiés fixes.
 
 mod buffer;
+mod calc;
+mod crypt;
 mod doc;
 mod editor;
 mod export;
@@ -51,7 +53,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    About, CheckUpdate, Licenses, History, TableView, QuickNote, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, History, TableView, QuickNote, Calc, Follow, ClipHistory, Zen, Encrypt, Decrypt, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -63,7 +65,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, QuickNote, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, QuickNote, Calc, Follow, ClipHistory, Zen, Encrypt, Decrypt, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -125,6 +127,12 @@ impl Cmd {
             History => t("Historique du fichier…"),
             TableView => t("Vue tableau (CSV, TSV)"),
             QuickNote => t("Note rapide"),
+            Calc => t("Calculer (ajoute le résultat)"),
+            Follow => t("Suivre le fichier en direct (journal)"),
+            ClipHistory => t("Historique du presse-papiers…"),
+            Zen => t("Mode écriture"),
+            Encrypt => t("Chiffrer avec un mot de passe…"),
+            Decrypt => t("Retirer le mot de passe"),
             OpenDataDir => t("Ouvrir le dossier des réglages"),
             ExportSettings => t("Exporter les réglages…"),
             ImportSettings => t("Importer des réglages…"),
@@ -242,6 +250,8 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_ALT, Key::S, Cmd::SaveAs),
     (CTRL_ALT, Key::T, Cmd::TableView),
     (CTRL_ALT, Key::N, Cmd::QuickNote),
+    (CTRL_ALT, Key::L, Cmd::Follow),
+    (CTRL_SHIFT, Key::V, Cmd::ClipHistory),
     (CTRL_SHIFT, Key::S, Cmd::SaveAll),
     (CTRL, Key::S, Cmd::Save),
     (CTRL, Key::N, Cmd::New),
@@ -288,6 +298,8 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_SHIFT, Key::M, Cmd::MdPreview),
     (Modifiers::ALT, Key::C, Cmd::ColumnEditor),
     (Modifiers::NONE, Key::F5, Cmd::InsertDate),
+    (Modifiers::NONE, Key::F9, Cmd::Calc),
+    (Modifiers::SHIFT, Key::F11, Cmd::Zen),
     (Modifiers::NONE, Key::F11, Cmd::FullScreen),
     (CTRL_SHIFT, Key::D, Cmd::SelectNext),
     (CTRL, Key::D, Cmd::Duplicate),
@@ -368,6 +380,8 @@ struct Config {
     wrap: bool,
     line_numbers: bool,
     theme: String,
+    /// Mode écriture : nombre de mots visé (0 : aucun).
+    word_goal: usize,
     /// Suivre Windows : `theme` en mode sombre, `theme_light` en mode clair.
     auto_theme: bool,
     theme_light: String,
@@ -404,7 +418,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_theme: false, theme_light: "GitHub".into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, spell_code: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), word_goal: 0, auto_theme: false, theme_light: "GitHub".into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, spell_code: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
     }
 }
 
@@ -658,6 +672,18 @@ struct App {
     /// Onglet actif à l'écran : la ligne sous la barre d'onglets s'interrompt sous lui.
     tab_rect: Option<Rect>,
     focused: bool,
+    /// Fichiers suivis en direct (journaux), par onglet.
+    follow: HashMap<u64, Follow>,
+    /// Derniers textes copiés ou collés (en mémoire seulement), le plus récent d'abord.
+    clips: Vec<String>,
+    /// Choix dans l'historique du presse-papiers : (filtre, ligne choisie, focus à donner).
+    clip_pick: Option<(String, usize, bool)>,
+    /// Mode écriture : plein écran, rien que le texte. (onglet, version, mots) en cache.
+    zen: bool,
+    zen_words: (u64, u64, usize),
+    /// Fenêtre du mot de passe, et fichiers chiffrés de la session en attente du leur.
+    pw: Option<PwUi>,
+    pw_wait: Vec<PathBuf>,
     /// Intégration à l'Explorateur, lue dans le registre à la première ouverture du menu.
     shell: Option<shell::State>,
     update: Update,
@@ -789,6 +815,13 @@ impl App {
             complete: None,
             tab_rect: None,
             focused: true,
+            follow: HashMap::new(),
+            clips: vec![],
+            clip_pick: None,
+            zen: false,
+            zen_words: (0, u64::MAX, 0),
+            pw: None,
+            pw_wait: vec![],
             shell: None,
             update: Update::None,
             update_rx,
@@ -847,6 +880,9 @@ impl App {
     }
 
     fn restore_doc(&mut self, sd: SessDoc) {
+        if sd.backup.is_none() && let Some(p) = sd.path.as_ref().filter(|p| crypt::is_encrypted_file(p)) {
+            return self.pw_wait.push(p.clone());
+        }
         let uid = self.next_uid;
         let doc = match &sd.backup {
             Some(b) => Document::restore(uid, sd.untitled, sd.path.clone(), b, sd.encoding, sd.eol).ok(),
@@ -886,7 +922,7 @@ impl App {
         let dir = data_dir().join("backup");
         let (mut jobs, mut keep, mut docs, mut active) = (vec![], HashSet::new(), vec![], 0);
         for (i, d) in self.docs.iter().enumerate() {
-            let backup = (self.cfg.hot_exit && d.dirty()).then(|| dir.join(format!("{}.txt", d.uid)));
+            let backup = (self.cfg.hot_exit && d.dirty() && d.password.is_none()).then(|| dir.join(format!("{}.txt", d.uid)));
             if d.path.is_none() && backup.is_none() {
                 continue;
             }
@@ -1008,8 +1044,19 @@ impl App {
             self.active = i;
             return;
         }
+        if crypt::is_encrypted_file(&p) {
+            self.pw = Some(PwUi { open: Some(p), ..Default::default() });
+            return;
+        }
         match Document::load(self.next_uid, &p) {
-            Ok(mut d) => {
+            Ok(d) => self.add_loaded(d, &p),
+            Err(e) => self.status = logged(tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", p.display())),
+        }
+    }
+
+    fn add_loaded(&mut self, mut d: Document, p: &Path) {
+        {
+            {
                 self.next_uid += 1;
                 d.lang = self.detect_lang(&p, &d.buf.line_text(0));
                 // Comme Notepad++ : un "new 1" vide et intact est remplacé.
@@ -1020,9 +1067,8 @@ impl App {
                     self.docs.push(d);
                     self.active = self.docs.len() - 1;
                 }
-                self.add_recent(&p);
+                self.add_recent(p);
             }
-            Err(e) => self.status = logged(tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", p.display())),
         }
     }
 
@@ -2154,6 +2200,268 @@ impl App {
         self.focus_editor(ctx);
     }
 
+    /// Journaux suivis : lignes d'erreur en rouge et d'avertissement en orange (seules les
+    /// lignes nouvelles sont lues), et filtre affiché dans le panneau des résultats.
+    fn update_follow(&mut self) {
+        let (red, amber) = (Color32::from_rgb(235, 90, 90), Color32::from_rgb(230, 170, 60));
+        let compared = self.compare.as_ref().map(|c| [c.old, c.new]).unwrap_or_default();
+        let uids: Vec<u64> = self.follow.keys().copied().collect();
+        for uid in uids {
+            let Some(i) = self.docs.iter().position(|d| d.uid == uid) else {
+                self.follow.remove(&uid);
+                continue;
+            };
+            let f = self.follow.get_mut(&uid).unwrap();
+            let d = &mut self.docs[i];
+            if f.version != d.buf.version && !compared.contains(&uid) {
+                let n = d.buf.rope.len_lines();
+                if n < f.lines {
+                    (f.lines, f.errors, f.warns) = (0, 0, 0); // fichier vidé ou remplacé : on relit tout
+                    d.view.diff.clear();
+                }
+                // ponytail: la dernière ligne lue est relue (elle a pu grandir) ; journal réécrit au milieu non vu.
+                let from = f.lines.saturating_sub(1);
+                d.view.diff.retain(|r| r.0 < from);
+                for r in &mut d.view.diff {
+                    r.1 = r.1.min(from);
+                }
+                for l in from..n {
+                    let low = d.buf.line_text(l).to_lowercase();
+                    let c = if ["error", "fatal", "exception", "panic", "critical", "échec", "erreur"].iter().any(|w| low.contains(w)) {
+                        red
+                    } else if low.contains("warn") || low.contains("attention") {
+                        amber
+                    } else {
+                        continue;
+                    };
+                    match d.view.diff.last_mut() {
+                        Some(last) if last.1 == l && last.2 == c => last.1 = l + 1,
+                        _ => d.view.diff.push((l, l + 1, c)),
+                    }
+                }
+                let count = |c: Color32| d.view.diff.iter().filter(|r| r.2 == c).map(|r| r.1 - r.0).sum();
+                (f.errors, f.warns) = (count(red), count(amber));
+                (f.lines, f.version) = (n, d.buf.version);
+            }
+            // Filtre : les lignes qui le contiennent, dans le panneau des résultats.
+            if i == self.active && !f.filter.is_empty() && f.shown != (d.buf.version, f.filter.clone()) {
+                f.shown = (d.buf.version, f.filter.clone());
+                let Ok(re) = regex::RegexBuilder::new(&regex::escape(&f.filter)).case_insensitive(true).build() else { continue };
+                let what = f.filter.clone();
+                let hits = grep::hits_in(&d.search_text(), &re);
+                let name = d.title();
+                self.new_results(tf!("Lignes contenant « {what} » dans {name}", "Lines containing “{what}” in {name}"));
+                let r = &mut self.results;
+                (r.files, r.hits) = (usize::from(!hits.is_empty()), hits.len());
+                r.rows.push(Row::File(name, hits.len()));
+                r.rows.extend(hits.into_iter().map(|h| Row::Hit(Loc::Doc(uid), h)));
+                r.scanned = Some(1);
+            }
+        }
+    }
+
+    fn follow_bar(&mut self, ui: &mut egui::Ui, i: usize) {
+        let uid = self.docs[i].uid;
+        let pal = self.pal();
+        let Some(f) = self.follow.get_mut(&uid) else { return };
+        let mut stop = false;
+        egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("● Suivi en direct")).color(pal.accent).strong());
+                ui.label(RichText::new(tf!("{} erreur(s)", "{} error(s)", f.errors)).color(if f.errors > 0 { Color32::from_rgb(235, 90, 90) } else { pal.muted }));
+                ui.label(RichText::new(tf!("{} avertissement(s)", "{} warning(s)", f.warns)).color(if f.warns > 0 { Color32::from_rgb(230, 170, 60) } else { pal.muted }));
+                ui.add(TextEdit::singleline(&mut f.filter).hint_text(t("Filtrer les lignes…")).desired_width(220.0));
+                if ui.button(t("Arrêter le suivi")).clicked() {
+                    stop = true;
+                }
+            });
+        });
+        if stop {
+            self.follow.remove(&uid);
+            self.docs[i].view.diff.clear();
+        }
+    }
+
+    /// Ce qui est copié dans Notefast++ ou collé depuis un autre programme.
+    fn remember_clips(&mut self, ctx: &egui::Context) {
+        let copied: Vec<String> = ctx.output(|o| o.commands.iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }).collect());
+        let pasted: Vec<String> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }).collect());
+        for t in copied.into_iter().chain(pasted) {
+            if t.trim().is_empty() || t.len() > 1 << 20 {
+                continue;
+            }
+            self.clips.retain(|c| *c != t);
+            self.clips.insert(0, t);
+            self.clips.truncate(20);
+        }
+    }
+
+    fn clip_ui(&mut self, ctx: &egui::Context) {
+        let Some((query, sel, focus)) = &mut self.clip_pick else { return };
+        let q = query.to_lowercase();
+        let items: Vec<usize> = (0..self.clips.len()).filter(|&i| self.clips[i].to_lowercase().contains(&q)).collect();
+        let mut chosen = None;
+        egui::Area::new(Id::unique("clips")).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(8).corner_radius(8).show(ui, |ui| {
+                ui.set_width(600.0);
+                let (down, up, enter) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter)));
+                let r = ui.add(TextEdit::singleline(query).hint_text(t("Historique du presse-papiers : filtrer…")).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+                if std::mem::take(focus) {
+                    r.request_focus();
+                }
+                if r.changed() {
+                    *sel = 0;
+                }
+                if down {
+                    *sel = (*sel + 1).min(items.len().saturating_sub(1));
+                }
+                if up {
+                    *sel = sel.saturating_sub(1);
+                }
+                for (k, &i) in items.iter().enumerate() {
+                    let c = &self.clips[i];
+                    let first: String = c.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(80).collect();
+                    let more = c.lines().count();
+                    let label = if more > 1 { tf!("{first}   (+{} lignes)", "{first}   (+{} lines)", more - 1) } else { first };
+                    let b = ui.add(Button::selectable(k == *sel, label).min_size(vec2(ui.available_width(), 0.0)));
+                    if b.clicked() || enter && k == *sel {
+                        chosen = Some(i);
+                    }
+                }
+                if items.is_empty() {
+                    ui.label(RichText::new(t("Aucun texte ne correspond")).weak());
+                }
+            });
+        });
+        if let Some(i) = chosen {
+            let text = self.clips[i].clone();
+            self.clip_pick = None;
+            let ins = doc::normalize_eol(text.clone());
+            self.doc_mut().buf.each_sel(|b, _| b.insert(&ins));
+            self.doc_mut().view.scroll_to_caret = true;
+            ctx.copy_text(text);
+            self.focus_editor(ctx);
+        }
+    }
+
+    fn set_zen(&mut self, ctx: &egui::Context, on: bool) {
+        self.zen = on;
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+        self.focus_editor(ctx);
+    }
+
+    /// Mode écriture : le texte seul, centré, avec le nombre de mots (et un objectif).
+    fn zen_ui(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
+        let full = ui.available_rect_before_wrap();
+        let cw = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(self.cfg.font_size), '0'));
+        let w = (cw * 84.0 + 60.0).min(full.width());
+        let r = Rect::from_center_size(full.center(), vec2(w, (full.height() - 70.0).max(100.0)));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.show_doc(ui, self.active));
+        let d = &self.docs[self.active];
+        if (self.zen_words.0, self.zen_words.1) != (d.uid, d.buf.version) {
+            let n = if d.buf.rope.len_bytes() <= 20 << 20 { d.buf.text().split_whitespace().count() } else { 0 };
+            self.zen_words = (d.uid, d.buf.version, n);
+        }
+        let words = self.zen_words.2;
+        let goal = &mut self.cfg.word_goal;
+        egui::Area::new(Id::unique("zen_words")).anchor(egui::Align2::RIGHT_BOTTOM, vec2(-24.0, -14.0)).show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tf!("{words} mots", "{words} words")).color(pal.muted));
+                if *goal > 0 {
+                    let p = (words as f32 / *goal as f32).min(1.0);
+                    ui.add(egui::ProgressBar::new(p).desired_width(120.0).desired_height(6.0).fill(if p >= 1.0 { Color32::from_rgb(80, 200, 120) } else { pal.accent }));
+                }
+                ui.add(egui::DragValue::new(goal).speed(50).range(0..=1_000_000).prefix(t("objectif : "))).on_hover_text(t("Nombre de mots visé (0 : aucun). Glisser ou double-cliquer pour changer."));
+            });
+        });
+        egui::Area::new(Id::unique("zen_hint")).anchor(egui::Align2::LEFT_BOTTOM, vec2(24.0, -14.0)).show(ui.ctx(), |ui| {
+            ui.label(RichText::new(t("Échap ou Maj+F11 : quitter le mode écriture")).color(pal.muted).small());
+        });
+    }
+
+    fn pw_ui(&mut self, ctx: &egui::Context) {
+        let pal = self.pal();
+        let Some(p) = &self.pw else { return };
+        let name = match (&p.open, p.set) {
+            (Some(path), _) => path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            (None, Some(uid)) => self.docs.iter().find(|d| d.uid == uid).map_or_else(String::new, Document::title),
+            _ => String::new(),
+        };
+        let setting = p.open.is_none();
+        let p = self.pw.as_mut().unwrap();
+        let (mut ok, mut cancel) = (false, false);
+        let title = if setting { tf!("Chiffrer {}", "Encrypt {}", name) } else { tf!("Mot de passe de {}", "Password for {}", name) };
+        egui::Window::new(title).id(Id::unique("password")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            dialog_look(ui, &pal);
+            ui.set_width(380.0);
+            if setting {
+                ui.label(t("Le fichier sera enregistré chiffré (AES-256). Sans le mot de passe, il est illisible : personne ne peut le retrouver."));
+                ui.add_space(6.0);
+            }
+            let r = ui.add(TextEdit::singleline(&mut p.a).password(true).hint_text(t("Mot de passe")).desired_width(f32::INFINITY));
+            if std::mem::take(&mut p.focus) {
+                r.request_focus();
+            }
+            let enter = |r: &egui::Response| r.lost_focus() && r.ctx.input(|i| i.key_pressed(Key::Enter));
+            ok |= !setting && enter(&r);
+            if setting {
+                let r2 = ui.add(TextEdit::singleline(&mut p.b).password(true).hint_text(t("Confirmer le mot de passe")).desired_width(f32::INFINITY));
+                ok |= enter(&r2);
+            }
+            if !p.err.is_empty() {
+                ui.label(RichText::new(&p.err).color(pal.dirty));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ok |= primary(ui, &pal, "OK").clicked();
+                cancel |= ui.button(t("Fermer")).clicked();
+            });
+        });
+        if cancel {
+            self.pw = None;
+            return;
+        }
+        if !ok {
+            return;
+        }
+        let p = self.pw.as_mut().unwrap();
+        if let Some(path) = p.open.clone() {
+            match Document::load_with(self.next_uid, &path, Some(&p.a)) {
+                Ok(d) => {
+                    self.pw = None;
+                    self.add_loaded(d, &path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    p.err = t("Mot de passe incorrect (ou fichier abîmé)").into();
+                    p.a.clear();
+                    p.focus = true;
+                }
+                Err(e) => {
+                    self.pw = None;
+                    self.status = logged(tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", path.display()));
+                }
+            }
+        } else if let Some(uid) = p.set {
+            if p.a.is_empty() {
+                p.err = t("Choisissez un mot de passe").into();
+            } else if p.a != p.b {
+                p.err = t("Les deux mots de passe sont différents").into();
+                p.b.clear();
+            } else {
+                let pw = std::mem::take(&mut p.a);
+                self.pw = None;
+                let Some(i) = self.docs.iter().position(|d| d.uid == uid) else { return };
+                self.docs[i].password = Some(pw);
+                self.docs[i].buf.mark_dirty();
+                self.active = i;
+                if self.save(i, false) {
+                    self.status = t("Fichier chiffré et enregistré").into();
+                }
+            }
+        }
+    }
+
     fn table_ui(&mut self, ui: &mut egui::Ui, i: usize) {
         let pal = self.pal();
         ui.painter().rect_filled(ui.max_rect(), 0.0, pal.bg);
@@ -2325,7 +2633,7 @@ impl App {
         let Some(cur) = self.docs.iter().position(|d| d.path.as_deref() == Some(file)) else { return };
         let uid = self.docs[cur].uid;
         if what == 2 {
-            match Document::load(0, &snap) {
+            match Document::load_with(0, &snap, self.docs[cur].password.as_deref()) {
                 Ok(v) => {
                     self.active = cur;
                     let text = v.buf.text();
@@ -2797,6 +3105,55 @@ impl App {
                 self.status = t("Recherche d'une mise à jour…").into();
             }
             Cmd::QuickNote => self.quick_note(ctx, false),
+            Cmd::Follow => {
+                let uid = self.doc().uid;
+                if self.follow.remove(&uid).is_some() {
+                    self.doc_mut().view.diff.clear();
+                    self.status = t("Suivi arrêté").into();
+                } else if self.doc().path.is_none() {
+                    self.status = t("Seul un fichier enregistré peut être suivi").into();
+                } else {
+                    self.follow.insert(uid, Follow { version: u64::MAX, ..Default::default() });
+                    let d = self.doc_mut();
+                    d.buf.sel = Sel::caret(d.buf.len());
+                    d.view.scroll_to_caret = true;
+                }
+            }
+            Cmd::ClipHistory => {
+                if self.clips.is_empty() {
+                    self.status = t("Rien de copié pour l'instant").into();
+                } else {
+                    self.clip_pick = Some((String::new(), 0, true));
+                }
+            }
+            Cmd::Zen => self.set_zen(ctx, !self.zen),
+            Cmd::Encrypt => {
+                let uid = self.doc().uid;
+                self.pw = Some(PwUi { set: Some(uid), ..Default::default() });
+            }
+            Cmd::Decrypt => {
+                if self.doc_mut().password.take().is_some() {
+                    self.doc_mut().buf.mark_dirty();
+                    self.status = t("Mot de passe retiré : Ctrl+S écrit le fichier en clair").into();
+                }
+            }
+            Cmd::Calc => {
+                let b = &mut self.doc_mut().buf;
+                let (a, e) = b.sel.range();
+                // La sélection, ou le calcul en fin de ligne avant le curseur (« Total : 12*3 »).
+                let (from, end) = if e > a { (a, e) } else { (b.line_start(b.line_of(e)), e) };
+                let text = b.slice(from, end);
+                let expr = if e > a { text.as_str() } else { calc::tail_expr(&text) };
+                self.status = match calc::eval(expr) {
+                    Some(v) => {
+                        let r = calc::format(v, expr.contains(',') && !expr.contains('.'));
+                        let ins = if text.trim_end().ends_with('=') { format!(" {r}") } else { format!(" = {r}") };
+                        b.replace(end, end, &ins, Sel::caret(end + ins.chars().count()));
+                        format!("= {r}")
+                    }
+                    None => t("Pas de calcul reconnu : sélectionnez-le, ou placez le curseur à la fin de la ligne").into(),
+                };
+            }
             Cmd::TableView => {
                 let uid = self.doc().uid;
                 if self.table.remove(&uid).is_some() {
@@ -2996,6 +3353,10 @@ impl App {
                 self.focus_editor(ctx);
                 self.find.open = false;
                 self.palette.open = false;
+                if self.zen && self.clip_pick.is_none() && self.doc().buf.extra.is_empty() && self.complete.is_none() {
+                    self.set_zen(ctx, false);
+                }
+                self.clip_pick = None;
                 self.goto = None;
             }
         }
@@ -3031,6 +3392,8 @@ impl App {
                 item(ui, Cmd::Reload, cmds);
                 item(ui, Cmd::History, cmds);
                 item(ui, Cmd::QuickNote, cmds);
+                let enc = self.doc().password.is_some();
+                item(ui, if enc { Cmd::Decrypt } else { Cmd::Encrypt }, cmds);
                 ui.separator();
                 item(ui, Cmd::Save, cmds);
                 item(ui, Cmd::SaveAs, cmds);
@@ -3051,6 +3414,8 @@ impl App {
                 item(ui, Cmd::Undo, cmds);
                 item(ui, Cmd::Redo, cmds);
                 item(ui, Cmd::SelectAll, cmds);
+                item(ui, Cmd::ClipHistory, cmds);
+                item(ui, Cmd::Calc, cmds);
                 ui.separator();
                 item(ui, Cmd::Duplicate, cmds);
                 item(ui, Cmd::DeleteLine, cmds);
@@ -3129,6 +3494,10 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
                 ui.checkbox(&mut self.cfg.indent_guides, Cmd::ToggleIndentGuides.label());
                 ui.checkbox(&mut self.cfg.minimap, Cmd::ToggleMinimap.label());
+                let mut follow = self.follow.contains_key(&self.doc().uid);
+                if ui.checkbox(&mut follow, Cmd::Follow.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::Follow)).changed() {
+                    cmds.push(Cmd::Follow);
+                }
                 let mut table = self.table.contains_key(&self.doc().uid);
                 if ui.checkbox(&mut table, Cmd::TableView.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::TableView)).changed() {
                     cmds.push(Cmd::TableView);
@@ -3175,6 +3544,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 item(ui, Cmd::ZoomReset, cmds);
                 ui.separator();
                 item(ui, Cmd::FullScreen, cmds);
+                item(ui, Cmd::Zen, cmds);
                 let mut top = self.cfg.on_top;
                 if ui.checkbox(&mut top, Cmd::AlwaysOnTop.label()).changed() {
                     cmds.push(Cmd::AlwaysOnTop);
@@ -3316,7 +3686,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 for (i, d) in self.docs.iter().enumerate() {
                     let active = i == self.active;
                     let color = if active { pal.fg } else { pal.muted };
-                    let galley = ui.painter().layout_no_wrap(d.title(), font.clone(), color);
+                    let galley = ui.painter().layout_no_wrap(if d.password.is_some() { format!("🔒 {}", d.title()) } else { d.title() }, font.clone(), color);
                     // Identifiant lié au document, pas à la position : le glisser suit l'onglet déplacé.
                     let (_, rect) = ui.allocate_space(vec2(galley.size().x + 46.0, 32.0));
                     let r = ui.interact(rect, Id::unique(("tab", d.uid)), Sense::click_and_drag());
@@ -3462,6 +3832,17 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         let cursors = b.extra.len() + 1;
         let words = if sb > sa && sb - sa <= 1_000_000 { b.slice(sa, sb).split_whitespace().count() } else { 0 };
         let progress = d.view.hl.as_ref().map(|h| h.progress(b.rope.len_lines()));
+        let nums = (sb > sa && sb - sa <= 200_000)
+            .then(|| {
+                let mut s = b.slice(sa, sb);
+                for x in &b.extra {
+                    let (p, q) = x.range();
+                    s.push('\n');
+                    s += &b.slice(p, q);
+                }
+                calc::numbers(&s)
+            })
+            .flatten();
         let weak = |t: String| RichText::new(t).color(pal.muted).size(12.5);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
@@ -3476,6 +3857,16 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.label(weak(tf!("{cursors} curseurs", "{cursors} cursors")));
             } else if sb > sa {
                 ui.label(weak(tf!("{} sélectionné(s), {words} mot(s), {sel_lines} ligne(s)", "{} selected, {words} word(s), {sel_lines} line(s)", sb - sa)));
+            }
+            // Une colonne de nombres sélectionnée : somme et moyenne, comme dans un tableur.
+            if let Some(v) = nums {
+                let sum: f64 = v.iter().sum();
+                let (min, max) = v.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+                let f = |x: f64| calc::format(x, false);
+                let l = ui.add(egui::Label::new(RichText::new(tf!("Σ {} · moy. {} · {} nombres", "Σ {} · avg {} · {} numbers", f(sum), f(sum / v.len() as f64), v.len())).color(pal.accent).size(12.5)).sense(Sense::click()));
+                if l.on_hover_text(tf!("min {} · max {} — clic : copier la somme", "min {} · max {} — click: copy the sum", f(min), f(max))).clicked() {
+                    ui.ctx().copy_text(f(sum));
+                }
             }
             ui.label(weak(size));
             // Seulement sur les gros fichiers : ailleurs la coloration finit en quelques ms (pas de clignotement).
@@ -3579,12 +3970,14 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         if self.table.contains_key(&self.docs[i].uid) {
             return self.table_ui(ui, i);
         }
+        self.follow_bar(ui, i);
         let theme = self.applied.as_ref().unwrap().0.clone();
         let d = &mut self.docs[i];
         if !d.view.hl.as_ref().is_some_and(|h| h.is_for(&d.lang, &theme)) {
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
-        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap, line_numbers: self.cfg.line_numbers, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides, show_ws: self.cfg.show_ws, minimap: self.cfg.minimap };
+        let zen = self.zen;
+        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap || zen, line_numbers: self.cfg.line_numbers && !zen, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides && !zen, show_ws: self.cfg.show_ws, minimap: self.cfg.minimap && !zen };
         let uid = d.uid;
         let resp = d.view.show(ui, editor_id(uid), &mut d.buf, &set);
         // Clic droit dans l'autre panneau de la vue scindée : les commandes visent ce document.
@@ -3950,6 +4343,8 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         self.palette_ui(ctx);
         self.shot_ui(ctx);
         self.about_ui(ctx);
+        self.clip_ui(ctx);
+        self.pw_ui(ctx);
         self.history_ui(ctx);
         self.licenses_ui(ctx);
         let mut act = None;
@@ -4226,6 +4621,8 @@ impl App {
                 self.cfg.window = Some([o.min.x, o.min.y, r.width(), r.height(), ctx.pixels_per_point()]);
             }
         }
+        let zen = self.zen;
+        if !zen {
         Panel::top("menu").frame(bar(egui::Margin::symmetric(6, 3))).show_separator_line(false).show(ui, |ui| self.menu_bar(ui, &mut cmds));
         self.tab_rect = None;
         let tb = Panel::top("tabs").frame(bar(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.tabs(ui)).response.rect;
@@ -4240,26 +4637,32 @@ impl App {
         }
         let st = Panel::bottom("status").frame(bar(egui::Margin::symmetric(10, 5))).show_separator_line(false).show(ui, |ui| self.status_bar(ui));
         ui.painter().hline(st.response.rect.x_range(), st.response.rect.top(), Stroke::new(1.0, pal.border));
+        }
         self.poll_results();
         if let Some(m) = self.pdf.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.status = m;
             self.pdf = None;
         }
-        if self.results.open {
+        if self.results.open && !zen {
             Panel::bottom("results").resizable(true).default_size(220.0).min_size(80.0).frame(bar(egui::Margin::symmetric(8, 4))).show(ui, |ui| self.results_ui(ui));
         }
-        if let (true, Some(root)) = (self.cfg.folder_open, self.cfg.folder.clone()) {
+        if let (true, false, Some(root)) = (self.cfg.folder_open, zen, self.cfg.folder.clone()) {
             Panel::left("folder").resizable(true).default_size(230.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.folder_ui(ui, &root));
         }
-        if self.cfg.md_preview && is_markdown(&self.doc().lang) {
+        if self.cfg.md_preview && !zen && is_markdown(&self.doc().lang) {
             let fr = egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::symmetric(18, 10));
             Panel::right("md").resizable(true).default_size(ui.available_width() * 0.45).min_size(200.0).frame(fr).show(ui, |ui| self.md_ui(ui));
         }
-        if self.cfg.symbols {
+        if self.cfg.symbols && !zen {
             Panel::right("symbols").resizable(true).default_size(240.0).min_size(140.0).frame(bar(egui::Margin::symmetric(6, 4))).show(ui, |ui| self.symbols_ui(ui));
         }
         self.update_compare(ui.input(|i| i.time));
-        CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
+        self.update_follow();
+        if zen {
+            CentralPanel::default().frame(egui::Frame::NONE.fill(pal.bg)).show(ui, |ui| self.zen_ui(ui));
+        } else {
+            CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.editor(ui));
+        }
         self.windows(&ctx);
         self.completion_ui(&ctx);
         self.keys_window(&ctx);
@@ -4287,7 +4690,8 @@ impl App {
         } else if !self.status.is_empty() && now - self.status_seen.1 > 6.0 && !self.find.open {
             self.status.clear();
         }
-        if focused && (!self.was_focused || now - self.last_disk_check > 2.0) {
+        let fast = !self.follow.is_empty();
+        if focused && (!self.was_focused || now - self.last_disk_check > 2.0) || fast && now - self.last_disk_check > 0.5 {
             self.last_disk_check = now;
             self.check_disk();
         }
@@ -4306,11 +4710,17 @@ impl App {
                 self.save_session(false);
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        ctx.request_repaint_after(std::time::Duration::from_millis(if self.follow.is_empty() { 2000 } else { 500 }));
+        self.remember_clips(&ctx);
+        if self.pw.is_none() && let Some(p) = self.pw_wait.pop() {
+            self.pw = Some(PwUi { open: Some(p), ..Default::default() });
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) {
             // Les octets modifiés en hexadécimal ne sont pas gardés par la session : toujours demander.
-            let ok = (0..self.docs.len()).all(|i| self.confirm_hex(i)) && ((self.cfg.hot_exit && self.session) || (0..self.docs.len()).all(|i| self.confirm_close(i)));
+            // Un fichier chiffré modifié n'est pas gardé par la session (pas de copie en clair) : demander.
+            let hot = self.cfg.hot_exit && self.session;
+            let ok = (0..self.docs.len()).all(|i| self.confirm_hex(i)) && (0..self.docs.len()).all(|i| hot && self.docs[i].password.is_none() || self.confirm_close(i));
             if ok {
                 self.save_session(true);
                 if let Some(exe) = self.relaunch.take() {
@@ -4471,6 +4881,30 @@ fn global_hotkey(ctx: egui::Context) -> Option<std::sync::mpsc::Receiver<()>> {
         }
     });
     ok_rx.recv_timeout(std::time::Duration::from_secs(2)).ok().filter(|&ok| ok).map(|_| rx)
+}
+
+/// État d'un journal suivi en direct.
+#[derive(Default)]
+struct Follow {
+    version: u64,
+    /// Lignes déjà classées (erreur, avertissement).
+    lines: usize,
+    errors: usize,
+    warns: usize,
+    filter: String,
+    /// (version, filtre) déjà affichés dans les résultats.
+    shown: (u64, String),
+}
+
+/// Fenêtre du mot de passe : ouvrir un fichier chiffré (`open`) ou chiffrer un onglet (`set`).
+#[derive(Default)]
+struct PwUi {
+    open: Option<PathBuf>,
+    set: Option<u64>,
+    a: String,
+    b: String,
+    err: String,
+    focus: bool,
 }
 
 /// Couleurs des colonnes de la vue tableau (mêlées au texte du thème pour rester lisibles).
@@ -5022,6 +5456,78 @@ mod tests {
     }
 
     #[test]
+    fn encrypt_follow_clips_and_zen() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        let dir = std::env::temp_dir().join(format!("notefast_crypt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Chiffrement : le fichier sur disque ne contient pas le texte ; l'ouvrir demande le mot de passe.
+        let p = dir.join("secret.txt");
+        app.doc_mut().buf.set_text("code 1234", Sel::caret(0));
+        app.doc_mut().path = Some(p.clone());
+        app.run(&ctx, Cmd::Encrypt);
+        let pw = app.pw.as_mut().unwrap();
+        (pw.a, pw.b) = ("mdp".into(), "mdp".into());
+        let uid = app.doc().uid;
+        app.docs[0].password = Some("mdp".into());
+        assert!(app.save(0, false));
+        let raw = std::fs::read(&p).unwrap();
+        assert!(crypt::is_encrypted(&raw) && !raw.windows(4).any(|w| w == b"1234"));
+        assert_eq!(Document::load_with(9, &p, Some("mdp")).unwrap().buf.text(), "code 1234");
+        assert!(Document::load_with(9, &p, Some("non")).is_err());
+        app.pw = None;
+        app.docs.retain(|d| d.uid != uid);
+        app.open_path(&p);
+        assert!(app.pw.as_ref().is_some_and(|w| w.open.is_some()), "mot de passe demandé");
+        // Journal suivi : erreurs et avertissements colorés, même les lignes ajoutées ensuite.
+        let log = dir.join("app.log");
+        std::fs::write(&log, "info ok\nERROR boom\nwarn: lent\n").unwrap();
+        app.pw = None;
+        app.open_path(&log);
+        app.run(&ctx, Cmd::Follow);
+        frame(&mut app);
+        let f = &app.follow[&app.doc().uid];
+        assert_eq!((f.errors, f.warns), (1, 1));
+        app.doc_mut().buf.insert("Fatal: fin\n");
+        frame(&mut app);
+        assert_eq!(app.follow[&app.doc().uid].errors, 2);
+        app.run(&ctx, Cmd::Follow);
+        assert!(app.follow.is_empty() && app.doc().view.diff.is_empty());
+        // Presse-papiers : ce qui est copié est gardé, le plus récent d'abord, sans doublon.
+        for s in ["un", "deux", "un"] {
+            ctx.copy_text(s.into());
+            app.remember_clips(&ctx);
+        }
+        assert_eq!(app.clips, ["un", "deux"]);
+        // Mode écriture : s'affiche sans planter, Échap en sort.
+        app.run(&ctx, Cmd::Zen);
+        frame(&mut app);
+        assert!(app.zen);
+        app.run(&ctx, Cmd::Escape);
+        assert!(!app.zen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f9_appends_the_result() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        app.doc_mut().buf.set_text("Total : 12*3", Sel::caret(12));
+        app.run(&ctx, Cmd::Calc);
+        assert_eq!(app.doc().buf.text(), "Total : 12*3 = 36");
+        app.doc_mut().buf.set_text("2,5 × 4 =\nx", Sel { anchor: 0, head: 9 });
+        app.run(&ctx, Cmd::Calc);
+        assert_eq!(app.doc().buf.text(), "2,5 × 4 = 10\nx");
+        app.doc_mut().buf.set_text("bonjour", Sel::caret(7));
+        app.run(&ctx, Cmd::Calc);
+        assert_eq!(app.doc().buf.text(), "bonjour");
+    }
+
+    #[test]
     fn auto_theme_follows_windows() {
         let ctx = egui::Context::default();
         let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
@@ -5068,7 +5574,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("nf_hexk_{}.bin", std::process::id()));
         std::fs::write(&p, b"abc").unwrap();
         app.open_path(&p);
-        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), events, ..Default::default() };
             let _ = ctx.run_ui(input, |ui| app.frame(ui));
         };

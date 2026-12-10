@@ -72,6 +72,11 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
 - **File history** (`Ctrl+Alt+H`, File menu): every save keeps a copy of the file, the last 50 versions, without Git or any setup. Pick a version to open it, compare it side by side with the current text, or restore it (`Ctrl+Z` undoes). Files over 10 MB are not copied.
 - **Table view for CSV and TSV** (`Ctrl+Alt+T`, View menu): the rows as aligned, colored columns with a header and line numbers. The separator is detected (comma, semicolon as in French Excel exports, or tab), and quoted fields with commas or line breaks are understood. Click a header to sort (numbers as numbers, the file keeps its order); double-click a cell to edit it, and only that cell changes in the file, quoted if needed.
 - **Quick note** (`Ctrl+Alt+N`, from any program): while Notefast++ is running, even minimized, `Ctrl+Alt+N` brings it up on a note with the caret at the end. Type, then press `Ctrl+Alt+N` again: the note is saved and the window minimized. The note saves itself whenever you leave the window, too.
+- **Live log follow** (`Ctrl+Alt+L`, View menu): the file is re-read twice a second, even when the window is in the background, and the view stays at the end like `tail -f`. Lines with ERROR, FATAL or EXCEPTION turn red, WARN lines orange, with counters in a bar on top. Type in the bar's filter to list the matching lines in the results panel.
+- **Password-encrypted files** (File > Encrypt with a Password): the file is saved with AES-256-GCM, its key derived from the password with PBKDF2-SHA256 (600 000 rounds). Opening it asks for the password. The text is never written unencrypted: no backup copy, and closing asks to save even with hot exit. There is no way to recover a forgotten password.
+- **Calculations in text** (`F9`): put the caret after `12*3` or `2,5 × 4 =` (or select an expression) and press `F9`; the result is appended (`= 36`). `+ - * / × ÷ ^ %` and parentheses, comma or dot decimals. Select a few numbers (a column with `Alt+drag`, say) and the status bar shows their sum, average and count; click it to copy the sum.
+- **Clipboard history** (`Ctrl+Shift+V`): the last 20 texts copied in Notefast++ or pasted from elsewhere, with a filter. Kept in memory only, never written to disk.
+- **Writing mode** (`Shift+F11`): full screen, nothing but the text in a centered column, a word count and an optional word goal with a progress bar. `Esc` leaves it.
 - **Hex editor** (`Ctrl+Shift+H`, View menu): the bytes of the file, 16 per line, with offsets and the printable characters. A saved file is read from disk, only the lines on screen, so even a huge binary opens at once. Type hex digits to overwrite bytes, or characters after `Tab` switches to the right column; changed bytes are highlighted, `Ctrl+Z` undoes, and `Ctrl+S` writes them in place without rewriting the file. Closing or leaving the view with changes asks first. An unsaved tab shows its text as it would be saved, read-only.
 - **Windows integration** (Settings > Windows Integration): "Edit with Notefast++" in the Explorer right-click menu, and Notefast++ in "Open with" for text and code files, for your account only (no admin rights). The window opens where you left it.
 - **Updates in one click**: a button in the status bar when a new version is out; it downloads, verifies, replaces the exe and restarts with your tabs.
@@ -136,9 +141,12 @@ In exchange, typing, scrolling and jumping stay instant whatever the file size.
 | `Ctrl+Shift+M` / `Ctrl+Shift+H` | Markdown preview / hex editor |
 | `Ctrl+Alt+T` / `Ctrl+Alt+H` | Table view (CSV, TSV) / file history |
 | `Ctrl+Alt+N` | Quick note, from any program |
+| `Ctrl+Alt+L` | Follow a log file live |
+| `Ctrl+Shift+V` | Clipboard history |
+| `F9` | Calculate (append the result) |
 | `Alt+C` | Column editor |
 | `Ctrl+B` | Go to matching bracket |
-| `F5` / `F11` | Insert date and time / full screen |
+| `F5` / `F11` / `Shift+F11` | Insert date and time / full screen / writing mode |
 | `Ctrl+Space` | Complete word |
 | `Ctrl+Alt+C` / `F7` / `Shift+F7` | Compare with previous tab / next / previous difference |
 | `Ctrl+P` | Go to tab, recent file or `:line` |

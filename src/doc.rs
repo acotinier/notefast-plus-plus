@@ -174,32 +174,45 @@ pub struct Document {
     /// modifications faites par un autre programme).
     pub mtime: Option<SystemTime>,
     search: Option<(u64, Arc<String>)>,
+    /// Fichier chiffré : son mot de passe, pour l'enregistrer chiffré (jamais écrit en clair).
+    pub password: Option<String>,
 }
 
 impl Document {
     fn with(uid: u64, untitled: usize, text: &str) -> Self {
         let buf = Buffer::new(text);
         let view = View::new(&buf);
-        Self { uid, path: None, untitled, buf, view, encoding: Encoding::Utf8, eol: Eol::Crlf, lang: "Plain Text".into(), mtime: None, search: None }
+        Self { uid, path: None, untitled, buf, view, encoding: Encoding::Utf8, eol: Eol::Crlf, lang: "Plain Text".into(), mtime: None, search: None, password: None }
     }
 
     pub fn new(uid: u64, untitled: usize) -> Self {
         Self::with(uid, untitled, "")
     }
 
-    fn read(path: &Path) -> std::io::Result<(String, Encoding, Eol)> {
-        let (raw, encoding) = decode(std::fs::read(path)?);
+    /// Un fichier chiffré demande `password` ; mauvais mot de passe : erreur `InvalidData`.
+    fn read(path: &Path, password: Option<&str>) -> std::io::Result<(String, Encoding, Eol)> {
+        let mut bytes = std::fs::read(path)?;
+        if crate::crypt::is_encrypted(&bytes) {
+            let pw = password.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mot de passe requis"))?;
+            bytes = crate::crypt::decrypt(&bytes, pw).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "mot de passe incorrect"))?;
+        }
+        let (raw, encoding) = decode(bytes);
         let eol = detect_eol(&raw);
         Ok((normalize_eol(raw), encoding, eol))
     }
 
     pub fn load(uid: u64, path: &Path) -> std::io::Result<Self> {
-        let (text, encoding, eol) = Self::read(path)?;
+        Self::load_with(uid, path, None)
+    }
+
+    pub fn load_with(uid: u64, path: &Path, password: Option<&str>) -> std::io::Result<Self> {
+        let (text, encoding, eol) = Self::read(path, password)?;
         let mut d = Self::with(uid, 0, &text);
         d.path = Some(path.to_owned());
         d.encoding = encoding;
         d.eol = eol;
         d.mtime = mtime(path);
+        d.password = password.filter(|_| crate::crypt::is_encrypted_file(path)).map(String::from);
         Ok(d)
     }
 
@@ -218,7 +231,7 @@ impl Document {
     /// Recharge depuis le disque en gardant curseur et défilement ; annulable (Ctrl+Z).
     pub fn reload(&mut self) -> std::io::Result<()> {
         let path = self.path.clone().ok_or_else(|| std::io::Error::other("document sans fichier"))?;
-        let (text, encoding, eol) = Self::read(&path)?;
+        let (text, encoding, eol) = Self::read(&path, self.password.as_deref())?;
         let n = text.chars().count();
         // Curseur en fin de fichier : on le garde en fin (suivi d'un journal qui grossit, comme `tail -f`).
         let at_end = self.buf.sel.is_empty() && self.buf.sel.head == self.buf.len() && self.buf.len() > 0;
@@ -254,7 +267,10 @@ impl Document {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
-        let bytes = encode_rope(&self.buf.rope, self.eol, self.encoding)?;
+        let mut bytes = encode_rope(&self.buf.rope, self.eol, self.encoding)?;
+        if let Some(pw) = &self.password {
+            bytes = crate::crypt::encrypt(&bytes, pw);
+        }
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
         self.mtime = mtime(path);
         self.path = Some(path.to_owned());
