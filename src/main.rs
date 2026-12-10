@@ -360,6 +360,9 @@ struct Config {
     wrap: bool,
     line_numbers: bool,
     theme: String,
+    /// Suivre Windows : `theme` en mode sombre, `theme_light` en mode clair.
+    auto_theme: bool,
+    theme_light: String,
     auto_close: bool,
     /// "fr", "en" ou "" (langue de Windows).
     ui_lang: String,
@@ -393,7 +396,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, spell_code: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
+        Self { docs: vec![], hot_exit: true, active: 0, recent: vec![], font_size: 14.0, wrap: false, line_numbers: true, theme: theme::THEMES[0].0.into(), auto_theme: false, theme_light: "GitHub".into(), auto_close: true, ui_lang: String::new(), symbols: false, split: 0.5, keys: Default::default(), spell: String::new(), check_updates: true, window: None, maximized: false, on_top: false, indent_guides: true, show_ws: false, minimap: true, md_preview: true, spell_code: true, folder: None, folder_open: false, auto_save: false, trim_on_save: false, final_newline: false }
     }
 }
 
@@ -2570,7 +2573,7 @@ impl App {
                     }
                 }
                 let first = b.line_of(sa) + 1;
-                let mut sh = shot::Shot::new(b.slice(sa, sb), d.lang.clone(), self.cfg.theme.clone(), first, d.title());
+                let mut sh = shot::Shot::new(b.slice(sa, sb), d.lang.clone(), self.theme_name(ctx).to_string(), first, d.title());
                 if let Some(prev) = &self.shot {
                     // Réglages repris de la capture précédente.
                     (sh.bg, sh.custom, sh.padding, sh.font, sh.numbers, sh.chrome, sh.shadow, sh.ratio, sh.scale, sh.width) =
@@ -2874,12 +2877,21 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                     }
                 });
                 ui.menu_button(t("Thème"), |ui| {
+                    let mut auto = self.cfg.auto_theme;
+                    let r = ui.checkbox(&mut auto, t("Suivre Windows (clair / sombre)"));
+                    if r.on_hover_text(t("Un thème sombre et un thème clair : cochez-en un de chaque ci-dessous.")).changed() {
+                        self.cfg.auto_theme = auto;
+                        if auto && theme::is_light(&self.cfg.theme) {
+                            self.cfg.theme_light = std::mem::replace(&mut self.cfg.theme, theme::THEMES[0].0.into());
+                        }
+                    }
                     for (i, (name, _)) in theme::THEMES.iter().enumerate() {
                         if i == 0 || i == theme::FIRST_LIGHT {
                             ui.label(RichText::new(if i == 0 { t("Sombres") } else { t("Clairs") }).small().weak());
                         }
-                        if ui.radio(self.cfg.theme == *name, *name).clicked() {
-                            self.cfg.theme = (*name).into();
+                        let on = self.cfg.theme == *name || self.cfg.auto_theme && self.cfg.theme_light == *name;
+                        if ui.radio(on, *name).clicked() {
+                            self.set_theme(name);
                         }
                     }
                 });
@@ -2999,6 +3011,19 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 item(ui, Cmd::About, cmds);
             });
         });
+    }
+
+    /// Le thème affiché : en mode « Suivre Windows », celui du mode clair ou sombre en cours.
+    fn theme_name(&self, ctx: &egui::Context) -> &str {
+        if self.cfg.auto_theme && ctx.system_theme() == Some(egui::Theme::Light) { &self.cfg.theme_light } else { &self.cfg.theme }
+    }
+
+    fn set_theme(&mut self, name: &str) {
+        if self.cfg.auto_theme && theme::is_light(name) {
+            self.cfg.theme_light = name.into();
+        } else {
+            self.cfg.theme = name.into();
+        }
     }
 
     fn pal(&self) -> theme::Palette {
@@ -3631,7 +3656,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         self.focus_editor(ctx);
         match item {
             PalItem::Cmd(c) => self.run(ctx, c),
-            PalItem::Theme(t) => self.cfg.theme = t.into(),
+            PalItem::Theme(t) => self.set_theme(t),
             PalItem::Lang(l) => self.doc_mut().lang = l,
             PalItem::Tab(i) => self.active = i,
             PalItem::File(p) => self.open_path(&p),
@@ -3843,7 +3868,8 @@ impl eframe::App for App {
 impl App {
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let th = self.themes.get(&self.cfg.theme);
+        let name = self.theme_name(&ctx).to_string();
+        let th = self.themes.get(&name);
         if !self.applied.as_ref().is_some_and(|a| Arc::ptr_eq(&a.0, &th)) {
             let pal = theme::Palette::of(&th);
             theme::apply(&ctx, &pal);
@@ -4546,6 +4572,23 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
         let _ = ctx.run_ui(input, |ui| app.frame(ui));
         assert!(app.about && app.licenses.is_some());
+    }
+
+    #[test]
+    fn auto_theme_follows_windows() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        app.set_theme("Nord");
+        app.cfg.auto_theme = true;
+        app.set_theme("GitHub"); // clair : rangé à part, le sombre reste
+        assert_eq!((app.cfg.theme.as_str(), app.cfg.theme_light.as_str()), ("Nord", "GitHub"));
+        for (sys, want, dark) in [(egui::Theme::Light, "GitHub", false), (egui::Theme::Dark, "Nord", true)] {
+            let input = egui::RawInput { system_theme: Some(sys), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+            assert_eq!(app.theme_name(&ctx), want);
+            assert_eq!(theme::is_dark(app.pal().bg), dark);
+            assert_eq!(ctx.global_style().visuals.dark_mode, dark, "egui suit le thème choisi, pas Windows");
+        }
     }
 
     #[test]

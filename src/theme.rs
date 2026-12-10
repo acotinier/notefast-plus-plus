@@ -134,7 +134,13 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     w.inactive.bg_stroke = Stroke::NONE;
     w.hovered.bg_stroke = Stroke::new(1.0, p.border);
     w.active.bg_stroke = Stroke::new(1.0, p.accent);
+    // Thème d'egui fixé : sinon il bascule seul quand Windows passe en clair/sombre.
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.set_visuals(v);
+}
+
+pub fn is_light(name: &str) -> bool {
+    THEMES.iter().position(|t| t.0 == name).is_some_and(|i| i >= FIRST_LIGHT)
 }
 
 /// Espacements et tailles de texte de l'interface, communs à tous les thèmes : plus d'air que

@@ -201,6 +201,8 @@ const PAIRS: &[(&str, &str)] = &[
     ("Licences open source…", "Open Source Licenses…"),
     ("Licences open source", "Open Source Licenses"),
     ("Journal des erreurs", "Error Log"),
+    ("Suivre Windows (clair / sombre)", "Follow Windows (light / dark)"),
+    ("Un thème sombre et un thème clair : cochez-en un de chaque ci-dessous.", "One dark and one light theme: pick one of each below."),
     ("Ouvrir le dossier des réglages", "Open Settings Folder"),
     ("Exporter les réglages…", "Export Settings…"),
     ("Importer des réglages…", "Import Settings…"),
