@@ -224,12 +224,12 @@ impl Hl {
         }
         let (mut state, start) = {
             let sh = self.shared.lock().unwrap();
-            match sh.checkpoints.len() {
-                0 => (fresh(&self.ps, &self.theme, &self.syntax), if l0 <= 4 * STEP { 0 } else { l0 }),
-                n => {
-                    let k = (l0 / STEP).min(n - 1);
-                    (sh.checkpoints[k].clone(), k * STEP)
-                }
+            // Point de reprise proche, sinon état neuf à la ligne visible : jamais tout le fichier
+            // sur le fil de l'interface quand la coloration en arrière-plan n'y est pas encore.
+            let k = (l0 / STEP).min(sh.checkpoints.len().saturating_sub(1));
+            match sh.checkpoints.get(k) {
+                Some(c) if l0 - k * STEP <= 4 * STEP => (c.clone(), k * STEP),
+                _ => (fresh(&self.ps, &self.theme, &self.syntax), if l0 <= 4 * STEP { 0 } else { l0 }),
             }
         };
         let (comment, string) = (Scope::new("comment").unwrap(), Scope::new("string").unwrap());

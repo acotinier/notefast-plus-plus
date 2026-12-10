@@ -298,6 +298,11 @@ impl Buffer {
 
     /// Frappe au clavier. Avec `pairs` : `(` insère `()` et place le curseur entre les deux,
     /// une sélection est entourée, et taper un fermant déjà présent le saute.
+    /// La dernière modification est une frappe au clavier (pas un collage, un remplacement…).
+    pub fn typing(&self) -> bool {
+        self.redo.is_empty() && self.undo.last().is_some_and(|t| t.typing)
+    }
+
     pub fn type_text(&mut self, t: &str, pairs: bool) {
         let mut cs = t.chars();
         if let (true, Some(c), None) = (pairs, cs.next(), cs.next()) {

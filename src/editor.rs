@@ -205,6 +205,8 @@ pub struct View {
     pub diff: Vec<(usize, usize, Color32)>,
     /// Fautes d'orthographe : plages de caractères, triées, soulignées d'une vague rouge.
     pub spell: Vec<(usize, usize)>,
+    /// Longueur du texte quand `spell` a été calculé : pour décaler les fautes pendant la frappe.
+    pub spell_len: usize,
     /// Lignes affichées à la dernière image (première, dernière).
     pub visible: (usize, usize),
     /// Comparaison : rangées vides (sans numéro ni texte) avant la ligne 0 puis après certaines
@@ -254,6 +256,7 @@ impl View {
             caret_rect: None,
             diff: vec![],
             spell: vec![],
+            spell_len: 0,
             visible: (0, 0),
             pad: (0, vec![]),
             changed: vec![],
@@ -296,6 +299,31 @@ impl View {
         }
         for ch in &buf.changes {
             shift_folds(&mut self.folds, ch);
+        }
+        // Fautes d'orthographe : celles des lignes modifiées tombent, les suivantes se décalent,
+        // en attendant la vérification suivante (après une pause dans la frappe).
+        if !self.spell.is_empty() && !buf.changes.is_empty() {
+            let n = buf.rope.len_lines();
+            match buf.changes.as_slice() {
+                [ch] if ch.line < n => {
+                    let delta = buf.len() as isize - self.spell_len as isize;
+                    let a0 = buf.line_start(ch.line);
+                    let new_end = buf.line_end((ch.line + ch.inserted).min(n - 1)) as isize;
+                    let old_end = new_end - delta;
+                    self.spell.retain_mut(|r| {
+                        if r.1 <= a0 {
+                            true
+                        } else if r.0 as isize >= old_end {
+                            *r = ((r.0 as isize + delta) as usize, (r.1 as isize + delta) as usize);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+                _ => self.spell.clear(),
+            }
+            self.spell_len = buf.len();
         }
         // Beaucoup de modifications d'un coup (multi-curseur, remplacer tout) : un seul recalcul
         // global plutôt qu'un décalage par modification (qui serait quadratique).

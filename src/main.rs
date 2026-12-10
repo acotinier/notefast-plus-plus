@@ -703,6 +703,8 @@ struct App {
     speller: Option<(String, Option<spell::Speller>)>,
     /// Ce que montre la vague rouge : (uid, version, lignes visibles) par document.
     spell_seen: HashMap<u64, (u64, (usize, usize), String)>,
+    /// Frappe en cours : (onglet, version, depuis) ; l'orthographe attend une pause.
+    spell_wait: Option<(u64, u64, std::time::Instant)>,
     /// Menu contextuel sur une faute : (début, fin, mot, suggestions).
     spell_menu: Option<(usize, usize, String, Vec<String>)>,
     keys_ui: KeysUi,
@@ -837,6 +839,7 @@ impl App {
             relaunch: None,
             speller: None,
             spell_seen: HashMap::new(),
+            spell_wait: None,
             spell_menu: None,
             keys_ui: KeysUi::default(),
             compare: None,
@@ -4147,6 +4150,9 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             self.active = i;
         }
         self.check_spelling(i);
+        if self.spell_wait.is_some_and(|w| w.2.elapsed() < std::time::Duration::from_millis(300)) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(310));
+        }
         if resp.secondary_clicked() {
             let d = &self.docs[i];
             let h = d.buf.sel.head;
@@ -4365,6 +4371,18 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         if self.spell_seen.get(&d.uid) == Some(&key) {
             return;
         }
+        // Pendant la frappe, on vérifie après 300 ms de pause : relire les commentaires à chaque
+        // touche coûtait ~25 ms. Les fautes déjà trouvées suivent le texte (View).
+        if d.buf.typing() && self.spell_seen.get(&d.uid).is_some_and(|k| k.1 == key.1 && k.2 == key.2) {
+            match self.spell_wait {
+                Some((u, v, t)) if (u, v) == (d.uid, d.buf.version) => {
+                    if t.elapsed() < std::time::Duration::from_millis(300) {
+                        return;
+                    }
+                }
+                _ => return self.spell_wait = Some((d.uid, d.buf.version, std::time::Instant::now())),
+            }
+        }
         if self.speller.as_ref().is_none_or(|s| s.0 != lang) {
             self.speller = Some((lang.clone(), spell::Speller::new(&lang)));
         }
@@ -4401,6 +4419,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         };
         let uid = d.uid;
         self.docs[i].view.spell = errs;
+        self.docs[i].view.spell_len = self.docs[i].buf.len();
         self.spell_seen.insert(uid, key);
     }
 
@@ -5638,6 +5657,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(data_dir());
     }
 
+    /// `cargo test --release perf_app -- --ignored --nocapture` : l'application entière
+    /// (panneaux, barre d'état, recherche) sur un fichier d'environ 100 Mo.
+    #[test]
+    #[ignore]
+    fn perf_app() {
+        use std::time::Instant;
+        let ms = |t: Instant| format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let path = std::env::temp_dir().join(format!("notefast_perf_{}.rs", std::process::id()));
+        let text: String = (0..1_500_000).map(|i| format!("    let v{i} = compute(\"item {i}\", {}); // ligne {i} 12,5 + 3\n", i * 7 % 99991)).collect();
+        std::fs::write(&path, &text).unwrap();
+        println!("fichier : {} Mo, {} lignes", text.len() >> 20, 1_500_000);
+        drop(text);
+        let ctx = egui::Context::default();
+        let t = Instant::now();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        println!("App::with_ctx (démarrage) : {}", ms(t));
+        let frame = |app: &mut App| {
+            let t = Instant::now();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| app.frame(ui));
+            let ui_t = t.elapsed();
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            (ui_t, t.elapsed())
+        };
+        let show = |what: &str, (u, all): (std::time::Duration, std::time::Duration)| {
+            println!("{what} : interface {:.1} ms, + maillage {:.1} ms", u.as_secs_f64() * 1000.0, all.as_secs_f64() * 1000.0)
+        };
+        show("1re image (vide)", frame(&mut app));
+        let t = Instant::now();
+        app.open_path(&path);
+        println!("ouverture : {}", ms(t));
+        show("1re image du fichier", frame(&mut app));
+        let mut worst = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for _ in 0..20 {
+            worst = worst.max(frame(&mut app));
+        }
+        show("image au repos (pire de 20)", worst);
+        // Sélection de ~150 000 caractères : somme des nombres dans la barre d'état.
+        let a = app.doc().buf.line_start(1000);
+        app.doc_mut().buf.sel = Sel { anchor: a, head: a + 150_000 };
+        frame(&mut app);
+        let mut worst = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for _ in 0..10 {
+            worst = worst.max(frame(&mut app));
+        }
+        show("image avec 150 000 caractères sélectionnés (pire de 10)", worst);
+        app.doc_mut().buf.sel = Sel::caret(app.doc().buf.line_start(1_400_000));
+        app.doc_mut().view.scroll_to_caret = true;
+        show("saut vers la fin", frame(&mut app));
+        let mut worst = std::time::Duration::ZERO;
+        for c in "abcde".chars() {
+            let t = Instant::now();
+            app.doc_mut().buf.insert(&c.to_string());
+            frame(&mut app);
+            worst = worst.max(t.elapsed());
+        }
+        println!("frappe + image (pire de 5) : {:.1} ms", worst.as_secs_f64() * 1000.0);
+        app.find.what = "item 3".into();
+        let t = Instant::now();
+        app.find_act(&ctx, FindAct::Prev);
+        println!("recherche vers le haut depuis la fin : {}", ms(t));
+        let t = Instant::now();
+        app.find_act(&ctx, FindAct::Next);
+        println!("recherche vers le bas : {}", ms(t));
+        let t = Instant::now();
+        app.find_act(&ctx, FindAct::Count);
+        println!("compter les occurrences : {}  ({})", ms(t), app.status);
+        let t = Instant::now();
+        app.find_act(&ctx, FindAct::ListAll);
+        println!("tout lister : {}", ms(t));
+        show("image avec les résultats", frame(&mut app));
+        let mut worst = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for _ in 0..10 {
+            worst = worst.max(frame(&mut app));
+        }
+        show("image avec les résultats (pire de 10)", worst);
+        app.results.open = false;
+        app.doc_mut().buf.sel = Sel::caret(app.doc().buf.line_start(1_400_000));
+        for spell in [true, false] {
+            app.cfg.spell_code = spell;
+            frame(&mut app);
+            let mut worst = std::time::Duration::ZERO;
+            for c in "abcde".chars() {
+                let t = Instant::now();
+                app.doc_mut().buf.type_text(&c.to_string(), false);
+                frame(&mut app);
+                worst = worst.max(t.elapsed());
+            }
+            println!("frappe + image, orthographe du code {spell} (pire de 5) : {:.1} ms", worst.as_secs_f64() * 1000.0);
+        }
+        let t = Instant::now();
+        app.run(&ctx, Cmd::SelectAll);
+        frame(&mut app);
+        println!("tout sélectionner + image : {}", ms(t));
+        let t = Instant::now();
+        let ok = app.save(app.active, false);
+        println!("enregistrement : {} ({ok})", ms(t));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn checkboxes_tables_tasks_and_qr() {
         let ctx = egui::Context::default();
@@ -6079,6 +6198,15 @@ mod tests {
         d.buf.set_text("Helo world\nfine line\nan errror", Sel::default());
         frame(&mut app);
         assert_eq!(app.doc().view.spell, [(0, 4), (24, 30)]);
+        // Frappe : pas de nouvelle vérification tout de suite, les fautes suivantes se décalent.
+        app.doc_mut().buf.sel = Sel::caret(11);
+        app.doc_mut().buf.type_text("x", false);
+        frame(&mut app);
+        assert_eq!(app.doc().view.spell, [(0, 4), (25, 31)]);
+        assert!(app.spell_wait.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        frame(&mut app);
+        assert_eq!(app.doc().view.spell, [(0, 4), (11, 16), (25, 31)], "« xfine » vérifié après la pause");
         app.cfg.spell_code = false;
         app.doc_mut().lang = "Rust".into();
         frame(&mut app);
