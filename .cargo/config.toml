@@ -1,0 +1,4 @@
+# Runtime C de MSVC intégré à l'exe : sinon il exige VCRUNTIME140.dll, absent d'un Windows neuf
+# (installation winget bloquée, éditeur qui ne démarre pas).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
