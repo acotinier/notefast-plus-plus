@@ -201,6 +201,8 @@ const PAIRS: &[(&str, &str)] = &[
     ("Licences open source…", "Open Source Licenses…"),
     ("Licences open source", "Open Source Licenses"),
     ("Journal des erreurs", "Error Log"),
+    ("Note rapide", "Quick Note"),
+    ("Ctrl+Alt+N est déjà pris par un autre programme : la note rapide reste dans le menu Fichier", "Ctrl+Alt+N is already taken by another program: Quick Note stays in the File menu"),
     ("Vue tableau (CSV, TSV)", "Table View (CSV, TSV)"),
     ("virgule", "comma"),
     ("point-virgule", "semicolon"),

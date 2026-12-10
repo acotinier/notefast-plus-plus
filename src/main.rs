@@ -51,7 +51,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    About, CheckUpdate, Licenses, History, TableView, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, History, TableView, QuickNote, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -63,7 +63,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, QuickNote, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -124,6 +124,7 @@ impl Cmd {
             OpenLog => t("Journal des erreurs"),
             History => t("Historique du fichier…"),
             TableView => t("Vue tableau (CSV, TSV)"),
+            QuickNote => t("Note rapide"),
             OpenDataDir => t("Ouvrir le dossier des réglages"),
             ExportSettings => t("Exporter les réglages…"),
             ImportSettings => t("Importer des réglages…"),
@@ -239,6 +240,8 @@ fn build_keymap(custom: &std::collections::BTreeMap<String, String>) -> Vec<(Mod
 
 const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_ALT, Key::S, Cmd::SaveAs),
+    (CTRL_ALT, Key::T, Cmd::TableView),
+    (CTRL_ALT, Key::N, Cmd::QuickNote),
     (CTRL_SHIFT, Key::S, Cmd::SaveAll),
     (CTRL, Key::S, Cmd::Save),
     (CTRL, Key::N, Cmd::New),
@@ -272,7 +275,6 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::Backslash, Cmd::Split),
     (Modifiers::NONE, Key::F8, Cmd::OtherView),
     (CTRL_ALT, Key::C, Cmd::Compare),
-    (CTRL_ALT, Key::T, Cmd::TableView),
     (Modifiers::SHIFT, Key::F7, Cmd::PrevDiff),
     (Modifiers::NONE, Key::F7, Cmd::NextDiff),
     (CTRL, Key::F2, Cmd::ToggleMark),
@@ -429,6 +431,10 @@ fn portable_dir() -> Option<PathBuf> {
 }
 
 fn data_dir() -> PathBuf {
+    // Les tests n'écrivent jamais dans les vrais réglages.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("notefast_test_data_{}", std::process::id()));
+    }
     portable_dir().unwrap_or_else(|| std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from).join("Notefast++"))
 }
 
@@ -677,6 +683,8 @@ struct App {
     was_focused: bool,
     /// Fichiers transmis par une autre copie lancée ensuite (double-clic dans l'Explorateur).
     ipc: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    /// Ctrl+Alt+N pressé n'importe où dans Windows.
+    hotkey: Option<std::sync::mpsc::Receiver<()>>,
     /// false si une autre copie détient la session : on n'y touche pas (ni restauration, ni écriture).
     session: bool,
     _lock: Option<std::fs::File>,
@@ -798,6 +806,7 @@ impl App {
             last_disk_check: 0.0,
             was_focused: true,
             ipc: None,
+            hotkey: None,
             session: true,
             _lock: None,
         };
@@ -806,6 +815,12 @@ impl App {
                 *wake.lock().unwrap() = Some(ctx.clone());
                 app.ipc = Some(rx);
                 app._lock = Some(_lock);
+                if !cfg!(test) && std::env::var_os("NOTEFAST_SNAPSHOT").is_none() {
+                    match global_hotkey(ctx.clone()) {
+                        Some(rx) => app.hotkey = Some(rx),
+                        None => app.status = t("Ctrl+Alt+N est déjà pris par un autre programme : la note rapide reste dans le menu Fichier").into(),
+                    }
+                }
             }
             _ => app.session = false,
         }
@@ -2112,6 +2127,33 @@ impl App {
     }
 
 /// À propos : nom, version, auteur, licence, liens ; mise à jour, informations, licences tierces.
+    /// Note rapide (Ctrl+Alt+N, même depuis un autre programme) : affiche la fenêtre sur la note,
+    /// ou, si on y est déjà, l'enregistre et réduit la fenêtre.
+    fn quick_note(&mut self, ctx: &egui::Context, global: bool) {
+        let p = quick_note_path();
+        let on_it = self.doc().path.as_deref() == Some(p.as_path());
+        if global && on_it && self.focused {
+            if self.doc().dirty() {
+                self.save(self.active, false);
+            }
+            return ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        if !p.exists() {
+            let _ = std::fs::create_dir_all(data_dir());
+            let _ = std::fs::write(&p, "");
+        }
+        self.open_path(&p);
+        self.cfg.recent.retain(|r| *r != p);
+        if self.doc().path.as_deref() == Some(p.as_path()) {
+            let end = self.doc().buf.len();
+            self.doc_mut().buf.sel = Sel::caret(end);
+            self.doc_mut().view.scroll_to_caret = true;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.focus_editor(ctx);
+    }
+
     fn table_ui(&mut self, ui: &mut egui::Ui, i: usize) {
         let pal = self.pal();
         ui.painter().rect_filled(ui.max_rect(), 0.0, pal.bg);
@@ -2754,6 +2796,7 @@ impl App {
                 self.update_rx = Some(rx);
                 self.status = t("Recherche d'une mise à jour…").into();
             }
+            Cmd::QuickNote => self.quick_note(ctx, false),
             Cmd::TableView => {
                 let uid = self.doc().uid;
                 if self.table.remove(&uid).is_some() {
@@ -2987,6 +3030,7 @@ impl App {
                 item(ui, Cmd::ReopenClosed, cmds);
                 item(ui, Cmd::Reload, cmds);
                 item(ui, Cmd::History, cmds);
+                item(ui, Cmd::QuickNote, cmds);
                 ui.separator();
                 item(ui, Cmd::Save, cmds);
                 item(ui, Cmd::SaveAs, cmds);
@@ -4149,6 +4193,9 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        if self.hotkey.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) {
+            self.quick_note(&ctx, true);
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         for p in dropped.iter().filter(|p| p.is_file()) {
             self.open_path(p);
@@ -4157,9 +4204,12 @@ impl App {
         let pal = self.pal();
         let bar = |m: egui::Margin| egui::Frame::NONE.fill(pal.panel).inner_margin(m);
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        if std::mem::replace(&mut self.focused, focused) && !focused && self.cfg.auto_save {
+        if std::mem::replace(&mut self.focused, focused) && !focused {
+            let note = quick_note_path();
             for i in 0..self.docs.len() {
-                if self.docs[i].dirty() && self.docs[i].path.is_some() {
+                // La note rapide s'enregistre toujours seule ; les autres avec l'option.
+                let mine = self.docs[i].path.as_ref().is_some_and(|p| self.cfg.auto_save || *p == note);
+                if self.docs[i].dirty() && mine {
                     self.save(i, false);
                 }
             }
@@ -4393,6 +4443,34 @@ fn icon_button(ui: &mut egui::Ui, pal: &theme::Palette, icon: Icon) -> egui::Res
         }
     }
     r
+}
+
+fn quick_note_path() -> PathBuf {
+    data_dir().join("quicknote.md")
+}
+
+/// Ctrl+Alt+N dans tout Windows, tant que Notefast++ tourne : un message par appui.
+/// None si la combinaison est déjà prise par un autre programme.
+fn global_hotkey(ctx: egui::Context) -> Option<std::sync::mpsc::Receiver<()>> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_N};
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ok_tx, ok_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        // Enregistré par ce fil : c'est sa file de messages qui reçoit WM_HOTKEY.
+        let ok = RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_N.0 as u32).is_ok();
+        let _ = ok_tx.send(ok);
+        let mut msg = MSG::default();
+        while ok && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_HOTKEY {
+                if tx.send(()).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        }
+    });
+    ok_rx.recv_timeout(std::time::Duration::from_secs(2)).ok().filter(|&ok| ok).map(|_| rx)
 }
 
 /// Couleurs des colonnes de la vue tableau (mêlées au texte du thème pour rester lisibles).
@@ -4911,6 +4989,36 @@ mod tests {
         assert_eq!(app.doc().buf.text(), "nom;prix\npomme;2,5\n\"poire; bio\";10\n\"kiwi; gold\";9\n");
         assert_eq!(app.table[&uid].rows[3][0].text, "kiwi; gold", "découpage refait");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_note_opens_at_the_end_and_saves_itself() {
+        let p = quick_note_path();
+        std::fs::create_dir_all(data_dir()).unwrap();
+        std::fs::write(&p, "idée 1\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        let frame = |app: &mut App, focused: bool| {
+            let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(focused), ..Default::default() });
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        frame(&mut app, true);
+        app.run(&ctx, Cmd::QuickNote);
+        assert_eq!(app.doc().path.as_deref(), Some(p.as_path()));
+        assert_eq!(app.doc().buf.sel.head, "idée 1\n".chars().count(), "curseur à la fin");
+        assert!(!app.cfg.recent.contains(&p));
+        app.doc_mut().buf.insert("idée 2");
+        frame(&mut app, true);
+        frame(&mut app, false); // la fenêtre perd le focus : enregistrée, même sans l'option
+        assert!(!app.cfg.auto_save);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "idée 1\nidée 2");
+        // Raccourci global alors qu'on est déjà dessus : enregistrer et réduire.
+        app.doc_mut().buf.insert("!");
+        frame(&mut app, true);
+        app.quick_note(&ctx, true);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "idée 1\nidée 2!");
+        let _ = std::fs::remove_dir_all(data_dir());
     }
 
     #[test]
