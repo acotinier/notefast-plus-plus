@@ -226,6 +226,8 @@ pub struct Settings<'a> {
     /// Espaces et tabulations visibles (points et flèches).
     pub show_ws: bool,
     pub minimap: bool,
+    /// `- [ ]` dessinées en vraies cases (Markdown, texte brut).
+    pub checkboxes: bool,
 }
 
 impl View {
@@ -925,6 +927,25 @@ impl View {
                 }
             }
             text_painter.galley(pos2(rw.x, rw.y), rw.galley.clone(), fg);
+            if set.checkboxes && rw.d0 == 0 && let Some((c, on)) = checkbox_at(&rw.text) {
+                let (x0, x1) = (x_of(dcol_of(&rw.text, c)), x_of(dcol_of(&rw.text, c + 3)));
+                let cover = Rect::from_x_y_ranges(x0..=x1, rw.y..=rw.y + row_h);
+                text_painter.rect_filled(cover, 0.0, bg);
+                if rw.line == caret_line && sa == sb && buf.extra.is_empty() {
+                    text_painter.rect_filled(cover, 0.0, line_bg);
+                }
+                let s = (row_h * 0.62).min(x1 - x0);
+                let r = Rect::from_center_size(cover.center(), vec2(s, s));
+                let accent = ui.visuals().hyperlink_color;
+                if on {
+                    text_painter.rect_filled(r, 3.0, accent);
+                    let k = s / 10.0;
+                    let pts = vec![pos2(r.left() + 2.5 * k, r.center().y), pos2(r.left() + 4.3 * k, r.bottom() - 2.8 * k), pos2(r.right() - 2.2 * k, r.top() + 2.8 * k)];
+                    text_painter.add(egui::Shape::line(pts, Stroke::new(1.6, bg)));
+                } else {
+                    text_painter.rect_stroke(r, 3.0, Stroke::new(1.3, fg.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                }
+            }
             // Vague rouge sous les fautes d'orthographe de la rangée.
             let k = self.spell.partition_point(|s| s.1 <= ls);
             for &(a, b) in self.spell[k..].iter().take_while(|s| s.0 < ls + n) {
@@ -1558,6 +1579,14 @@ pub fn url_at(line: &str, c: usize) -> Option<(usize, usize, String)> {
     })
 }
 
+/// Case à cocher en début de ligne (`- [ ]`, `* [x]`…) : colonne du `[` et état.
+pub fn checkbox_at(line: &str) -> Option<(usize, bool)> {
+    let i = line.len() - line.trim_start().len();
+    let b = line.as_bytes().get(i..i + 6)?;
+    (matches!(b[0], b'-' | b'*' | b'+') && b[1] == b' ' && b[2] == b'[' && b[4] == b']' && b[5] == b' ' && matches!(b[3], b' ' | b'x' | b'X'))
+        .then(|| (line[..i].chars().count() + 2, b[3] != b' '))
+}
+
 fn link_at(buf: &Buffer, pos: usize) -> Option<(usize, usize, String)> {
     let l = buf.line_of(pos);
     let ls = buf.line_start(l);
@@ -1792,7 +1821,7 @@ mod input {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
-                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true };
+                let set = Settings { font_size: 14.0, wrap: false, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true, checkboxes: true };
                 let _ = view.show(ui, id, buf, &set);
             });
         };
@@ -1818,7 +1847,7 @@ mod input {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| {
                 ui.memory_mut(|mm| mm.request_focus(id));
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true, checkboxes: true };
                 let _ = view.show(ui, id, buf, &set);
             });
         };
@@ -1862,7 +1891,7 @@ mod perf {
         let frame = |buf: &mut Buffer, view: &mut View, wrap: bool| {
             let t = std::time::Instant::now();
             let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))), ..Default::default() }, |ui| {
-                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true };
+                let set = Settings { font_size: 14.0, wrap, line_numbers: true, theme: &th, auto_close: true, indent_guides: true, show_ws: true, minimap: true, checkboxes: true };
                 view.show(ui, Id::unique("e"), buf, &set);
             });
             t.elapsed()

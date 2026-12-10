@@ -41,9 +41,46 @@ pre {{ font: 12px/1.45 Consolas, "Cascadia Mono", monospace; margin: 0 16px 16px
     )
 }
 
+/// Markdown rendu (titres, listes, tableaux, cases) sur une page claire. `base` : dossier
+/// du fichier, pour les images aux chemins relatifs.
+pub fn markdown(text: &str, title: &str, base: Option<&std::path::Path>, print: bool) -> String {
+    use pulldown_cmark::{Options, Parser};
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
+    let mut body = String::with_capacity(text.len() * 2);
+    pulldown_cmark::html::push_html(&mut body, Parser::new_ext(text, opts));
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let base = base.map_or(String::new(), |d| format!("<base href=\"file:///{}/\">", esc(&d.to_string_lossy().replace('\\', "/"))));
+    let script = if print { "<script>addEventListener('load', () => print())</script>" } else { "" };
+    format!(
+        r#"<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{title}</title>{base}
+<style>
+body {{ font: 15px/1.6 "Segoe UI", system-ui, sans-serif; color: #1f2328; max-width: 46em; margin: 32px auto; padding: 0 24px; }}
+h1, h2 {{ border-bottom: 1px solid #d8dee4; padding-bottom: .3em; }}
+code {{ font: 13px Consolas, "Cascadia Mono", monospace; background: #f3f4f6; padding: .1em .3em; border-radius: 4px; }}
+pre {{ background: #f6f8fa; padding: 12px 16px; border-radius: 6px; overflow-x: auto; }}
+pre code {{ background: none; padding: 0; }}
+table {{ border-collapse: collapse; }} th, td {{ border: 1px solid #d0d7de; padding: 4px 12px; }} th {{ background: #f6f8fa; }}
+blockquote {{ margin: 0; padding: 0 1em; color: #59636e; border-left: 4px solid #d0d7de; }}
+img {{ max-width: 100%; }} li:has(> input) {{ list-style: none; }} li > input {{ margin: 0 .4em 0 -1.4em; }}
+@media print {{ body {{ margin: 0; max-width: none; }} }}
+</style>{script}</head>
+<body>{body}</body></html>
+"#,
+        title = esc(title)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_is_rendered() {
+        let h = markdown("# Titre\n\n- [x] fait\n\n| a | b |\n|---|---|\n| 1 | 2 |\n", "n<1>.md", Some(std::path::Path::new("C:\\docs")), false);
+        assert!(h.contains("<h1>Titre</h1>") && h.contains("<table>") && h.contains("checkbox") && h.contains("file:///C:/docs/"));
+        assert!(h.contains("<title>n&lt;1&gt;.md</title>") && !h.contains("print()"));
+    }
 
     #[test]
     fn colored_html_with_escaping() {

@@ -206,8 +206,12 @@ profiling 1.0.18 - MIT OR Apache-2.0
   https://github.com/aclysma/profiling
 pulldown-cmark 0.13.6 - MIT
   https://github.com/raphlinus/pulldown-cmark
+pulldown-cmark-escape 0.11.0 - MIT
+  https://github.com/raphlinus/pulldown-cmark
 pxfm 0.1.30 - BSD-3-Clause OR Apache-2.0
   https://github.com/awxkee/pxfm
+qrcode 0.14.1 - MIT OR Apache-2.0
+  https://github.com/kennytm/qrcode-rust
 quick-xml 0.42.0 - MIT
   https://github.com/tafia/quick-xml
 quote 1.0.47 - MIT OR Apache-2.0
@@ -2664,7 +2668,7 @@ have been licensed under extremely permissive terms.
 
 ==============================================================================
 
-Used by: egui_commonmark 0.27.0 (LICENSE-APACHE), egui_commonmark_backend 0.27.0 (LICENSE-APACHE), encoding_rs 0.8.44 (LICENSE-APACHE), kurbo 0.13.1 (LICENSE-APACHE), nohash-hasher 0.2.0 (LICENSE-APACHE), peniko 0.6.1 (LICENSE-APACHE), polycool 0.4.0 (LICENSE-APACHE), self_cell 1.3.0 (LICENSE-APACHE), static_assertions 1.1.0 (LICENSE-APACHE)
+Used by: egui_commonmark 0.27.0 (LICENSE-APACHE), egui_commonmark_backend 0.27.0 (LICENSE-APACHE), encoding_rs 0.8.44 (LICENSE-APACHE), kurbo 0.13.1 (LICENSE-APACHE), nohash-hasher 0.2.0 (LICENSE-APACHE), peniko 0.6.1 (LICENSE-APACHE), polycool 0.4.0 (LICENSE-APACHE), qrcode 0.14.1 (LICENSE-APACHE.txt), self_cell 1.3.0 (LICENSE-APACHE), static_assertions 1.1.0 (LICENSE-APACHE)
 
 Apache License
                            Version 2.0, January 2004
@@ -5634,7 +5638,7 @@ SOFTWARE.
 
 ==============================================================================
 
-Used by: pulldown-cmark 0.13.6 (LICENSE)
+Used by: pulldown-cmark 0.13.6 (LICENSE), pulldown-cmark-escape 0.11.0 (LICENSE)
 
 The MIT License
 
@@ -5657,6 +5661,29 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+==============================================================================
+
+Used by: qrcode 0.14.1 (LICENSE-MIT.txt)
+
+Copyright (c) 2016 kennytm
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 

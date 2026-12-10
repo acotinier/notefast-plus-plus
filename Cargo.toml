@@ -1,6 +1,6 @@
 [package]
 name = "notefast"
-version = "0.25.0"
+version = "0.26.0"
 rust-version = "1.95"
 edition = "2024"
 authors = ["Alexis (acotinier)"]
@@ -14,6 +14,9 @@ regex = "1.13.2"
 aes-gcm = "0.10"
 pbkdf2 = "0.12"
 sha2 = "0.10"
+qrcode = { version = "0.14", default-features = false }
+# Déjà utilisé par l'aperçu Markdown ; ici pour l'export en HTML.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rfd = "0.18"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"

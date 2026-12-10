@@ -7,6 +7,7 @@
 mod buffer;
 mod calc;
 mod crypt;
+mod mdtable;
 mod doc;
 mod editor;
 mod export;
@@ -53,7 +54,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    About, CheckUpdate, Licenses, History, TableView, QuickNote, Calc, Follow, ClipHistory, Zen, Encrypt, Decrypt, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, History, TableView, QuickNote, Calc, Follow, ClipHistory, Zen, Encrypt, Decrypt, Tasks, QrCode, AlignTable, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -65,7 +66,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, QuickNote, Calc, Follow, ClipHistory, Zen, Encrypt, Decrypt, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, QuickNote, Calc, Follow, ClipHistory, Zen, Encrypt, Decrypt, Tasks, QrCode, AlignTable, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -131,6 +132,9 @@ impl Cmd {
             Follow => t("Suivre le fichier en direct (journal)"),
             ClipHistory => t("Historique du presse-papiers…"),
             Zen => t("Mode écriture"),
+            Tasks => t("Tâches à faire (cases non cochées)"),
+            QrCode => t("QR code du texte…"),
+            AlignTable => t("Aligner le tableau Markdown"),
             Encrypt => t("Chiffrer avec un mot de passe…"),
             Decrypt => t("Retirer le mot de passe"),
             OpenDataDir => t("Ouvrir le dossier des réglages"),
@@ -251,6 +255,8 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL_ALT, Key::T, Cmd::TableView),
     (CTRL_ALT, Key::N, Cmd::QuickNote),
     (CTRL_ALT, Key::L, Cmd::Follow),
+    (CTRL_ALT, Key::K, Cmd::Tasks),
+    (CTRL_ALT, Key::Q, Cmd::QrCode),
     (CTRL_SHIFT, Key::V, Cmd::ClipHistory),
     (CTRL_SHIFT, Key::S, Cmd::SaveAll),
     (CTRL, Key::S, Cmd::Save),
@@ -680,6 +686,8 @@ struct App {
     clip_pick: Option<(String, usize, bool)>,
     /// Mode écriture : plein écran, rien que le texte. (onglet, version, mots) en cache.
     zen: bool,
+    /// QR code affiché : (modules par côté, cases noires) ou erreur.
+    qr: Option<Result<(usize, Vec<bool>), String>>,
     zen_words: (u64, u64, usize),
     /// Fenêtre du mot de passe, et fichiers chiffrés de la session en attente du leur.
     pw: Option<PwUi>,
@@ -819,6 +827,7 @@ impl App {
             clips: vec![],
             clip_pick: None,
             zen: false,
+            qr: None,
             zen_words: (0, u64::MAX, 0),
             pw: None,
             pw_wait: vec![],
@@ -2344,6 +2353,127 @@ impl App {
         }
     }
 
+    /// Aligne le tableau Markdown autour du curseur ; `tab` : Some(true) cellule suivante
+    /// (une ligne neuve après la dernière), Some(false) précédente. false hors d'un tableau.
+    fn md_table(&mut self, i: usize, tab: Option<bool>) -> bool {
+        let b = &mut self.docs[i].buf;
+        let l = b.line_of(b.sel.head);
+        if !mdtable::is_row(&b.line_text(l)) {
+            return false;
+        }
+        let (mut first, mut last) = (l, l);
+        while first > 0 && mdtable::is_row(&b.line_text(first - 1)) {
+            first -= 1;
+        }
+        while last + 1 < b.rope.len_lines() && mdtable::is_row(&b.line_text(last + 1)) {
+            last += 1;
+        }
+        let mut lines: Vec<String> = (first..=last).map(|k| b.line_text(k)).collect();
+        let (r, c) = (l - first, mdtable::cell_at(&lines[l - first], b.sel.head - b.line_start(l)));
+        let (a, z) = (b.line_start(first), b.line_end(last));
+        let (mut out, mut w) = mdtable::align(&lines);
+        let (mut r, mut c) = (r, c.min(w.len() - 1));
+        match tab {
+            Some(true) if c + 1 < w.len() => c += 1,
+            Some(true) => {
+                (r, c) = (r + 1, 0);
+                while r < out.len() && mdtable::is_sep_line(&out[r]) {
+                    r += 1;
+                }
+                if r == out.len() {
+                    lines.push("|".repeat(w.len() + 1));
+                    (out, w) = mdtable::align(&lines);
+                }
+            }
+            Some(false) if c > 0 => c -= 1,
+            Some(false) => {
+                let mut k = r;
+                while k > 0 {
+                    k -= 1;
+                    if !mdtable::is_sep_line(&out[k]) {
+                        (r, c) = (k, w.len() - 1);
+                        break;
+                    }
+                }
+            }
+            None => {}
+        }
+        // Le contenu de la cellule visée est sélectionné, prêt à être remplacé.
+        let row_start: usize = out[..r].iter().map(|s| s.chars().count() + 1).sum();
+        let s = a + row_start + mdtable::cell_start(&w, c);
+        let len = mdtable::cells(&out[r]).get(c).map_or(0, |x| x.chars().count());
+        b.replace(a, z, &out.join("\n"), Sel { anchor: s, head: s + len });
+        self.docs[i].view.scroll_to_caret = true;
+        true
+    }
+
+    /// Cases non cochées des onglets ouverts et des fichiers récents, dans les résultats.
+    fn tasks(&mut self) {
+        let re = regex::Regex::new(r"(?m)^[ \t]*[-*+] \[ \] .*").unwrap();
+        self.new_results(t("Tâches à faire").into());
+        let mut open = HashSet::new();
+        let mut found: Vec<(String, Vec<(Loc, grep::Hit)>)> = vec![];
+        for d in &mut self.docs {
+            open.extend(d.path.clone());
+            let hits = grep::hits_in(&d.search_text(), &re);
+            if !hits.is_empty() {
+                let uid = d.uid;
+                found.push((d.title(), hits.into_iter().map(|h| (Loc::Doc(uid), h)).collect()));
+            }
+        }
+        for p in self.cfg.recent.iter().filter(|p| !open.contains(*p)) {
+            let small = std::fs::metadata(p).is_ok_and(|m| m.len() <= 5 << 20);
+            if !small || crypt::is_encrypted_file(p) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(p) else { continue };
+            let hits = grep::hits_in(&text, &re);
+            if !hits.is_empty() {
+                found.push((p.display().to_string(), hits.into_iter().map(|h| (Loc::File(p.clone()), h)).collect()));
+            }
+        }
+        let r = &mut self.results;
+        r.files = found.len();
+        for (name, hits) in found {
+            r.hits += hits.len();
+            r.rows.push(Row::File(name, hits.len()));
+            r.rows.extend(hits.into_iter().map(|(l, h)| Row::Hit(l, h)));
+        }
+        r.scanned = Some(r.files);
+        if r.hits == 0 {
+            self.status = t("Aucune case à cocher en attente (onglets ouverts et fichiers récents)").into();
+        }
+    }
+
+    fn qr_ui(&mut self, ctx: &egui::Context) {
+        let Some(qr) = &self.qr else { return };
+        let pal = self.pal();
+        let mut open = true;
+        egui::Window::new(t("QR code")).id(Id::unique("qr")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            dialog_look(ui, &pal);
+            match qr {
+                Ok((n, dark)) => {
+                    // Marge blanche de 4 modules autour : exigée par les lecteurs.
+                    let m = ((360.0 / (n + 8) as f32).floor()).max(2.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(m * (n + 8) as f32, m * (n + 8) as f32), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(rect, 4.0, Color32::WHITE);
+                    for (k, _) in dark.iter().enumerate().filter(|x| *x.1) {
+                        let (x, y) = ((k % n + 4) as f32, (k / n + 4) as f32);
+                        p.rect_filled(Rect::from_min_size(rect.min + vec2(x * m, y * m), vec2(m, m)), 0.0, Color32::BLACK);
+                    }
+                    ui.label(RichText::new(t("Visez-le avec l'appareil photo du téléphone.")).color(pal.muted));
+                }
+                Err(e) => {
+                    ui.label(RichText::new(e).color(pal.dirty));
+                }
+            }
+        });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.qr = None;
+        }
+    }
+
     fn set_zen(&mut self, ctx: &egui::Context, on: bool) {
         self.zen = on;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
@@ -3127,6 +3257,21 @@ impl App {
                 }
             }
             Cmd::Zen => self.set_zen(ctx, !self.zen),
+            Cmd::Tasks => self.tasks(),
+            Cmd::QrCode => {
+                let d = self.doc();
+                let (a, b) = d.buf.sel.range();
+                let text = if a < b { d.buf.slice(a, b) } else { d.buf.text() };
+                self.qr = Some(match qrcode::QrCode::new(text.trim().as_bytes()) {
+                    Ok(q) => Ok((q.width(), q.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect())),
+                    Err(_) => Err(t("Texte trop long pour un QR code (environ 2 900 caractères au plus)").into()),
+                });
+            }
+            Cmd::AlignTable => {
+                if !self.md_table(self.active, None) {
+                    self.status = t("Le curseur n'est pas dans un tableau Markdown").into();
+                }
+            }
             Cmd::Encrypt => {
                 let uid = self.doc().uid;
                 self.pw = Some(PwUi { set: Some(uid), ..Default::default() });
@@ -3415,6 +3560,8 @@ impl App {
                 item(ui, Cmd::Redo, cmds);
                 item(ui, Cmd::SelectAll, cmds);
                 item(ui, Cmd::ClipHistory, cmds);
+                item(ui, Cmd::QrCode, cmds);
+                item(ui, Cmd::AlignTable, cmds);
                 item(ui, Cmd::Calc, cmds);
                 ui.separator();
                 item(ui, Cmd::Duplicate, cmds);
@@ -3472,6 +3619,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 item(ui, Cmd::Find, cmds);
                 item(ui, Cmd::Replace, cmds);
                 item(ui, Cmd::FindInFiles, cmds);
+                item(ui, Cmd::Tasks, cmds);
                 item(ui, Cmd::FindNext, cmds);
                 item(ui, Cmd::FindPrev, cmds);
                 item(ui, Cmd::GoTo, cmds);
@@ -3977,9 +4125,23 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             d.view.hl = Some(highlight::Hl::new(self.syntaxes.clone(), theme.clone(), &d.lang));
         }
         let zen = self.zen;
-        let set = editor::Settings { font_size: self.cfg.font_size, wrap: self.cfg.wrap || zen, line_numbers: self.cfg.line_numbers && !zen, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides && !zen, show_ws: self.cfg.show_ws, minimap: self.cfg.minimap && !zen };
+        let prose = is_markdown(&d.lang) || d.lang == "Plain Text";
+        let uid = d.uid;
+        // Tab / Maj+Tab dans un tableau Markdown : aligner et passer à la cellule suivante.
+        let md = is_markdown(&d.lang) && d.buf.extra.is_empty() && mdtable::is_row(&d.buf.line_text(d.buf.line_of(d.buf.sel.head)));
+        if md && ui.memory(|m| m.has_focus(editor_id(uid))) {
+            let (back, fwd) = ui.input_mut(|i| (i.consume_key(Modifiers::SHIFT, Key::Tab), i.consume_key(Modifiers::NONE, Key::Tab)));
+            if back || fwd {
+                self.md_table(i, Some(fwd));
+            }
+        }
+        let d = &mut self.docs[i];
+        let set = editor::Settings { checkboxes: prose, font_size: self.cfg.font_size, wrap: self.cfg.wrap || zen, line_numbers: self.cfg.line_numbers && !zen, theme: &theme, auto_close: self.cfg.auto_close, indent_guides: self.cfg.indent_guides && !zen, show_ws: self.cfg.show_ws, minimap: self.cfg.minimap && !zen };
         let uid = d.uid;
         let resp = d.view.show(ui, editor_id(uid), &mut d.buf, &set);
+        if prose && resp.clicked() && !ui.input(|i| i.modifiers.any()) {
+            toggle_checkbox(d);
+        }
         // Clic droit dans l'autre panneau de la vue scindée : les commandes visent ce document.
         if resp.secondary_clicked() && i != self.active {
             self.active = i;
@@ -4038,6 +4200,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             }
             ui.separator();
             item(ui, Cmd::CodeShot, &mut cmds);
+            item(ui, Cmd::QrCode, &mut cmds);
         });
         let ctx = ui.ctx().clone();
         match fix {
@@ -4080,7 +4243,11 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         // Sur papier, un thème clair quel que soit celui de l'éditeur.
         let theme = if print || pdf { self.themes.get("GitHub") } else { self.applied.as_ref().unwrap().0.clone() };
         let d = self.doc();
-        let html = export::html(&d.buf.text(), &title, &self.syntaxes, &d.lang, &theme, print);
+        let html = if is_markdown(&d.lang) {
+            export::markdown(&d.buf.text(), &title, d.path.as_deref().and_then(Path::parent), print)
+        } else {
+            export::html(&d.buf.text(), &title, &self.syntaxes, &d.lang, &theme, print)
+        };
         let dest = if print {
             Some(std::env::temp_dir().join(format!("notefast-print-{}.html", d.uid)))
         } else {
@@ -4344,6 +4511,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         self.shot_ui(ctx);
         self.about_ui(ctx);
         self.clip_ui(ctx);
+        self.qr_ui(ctx);
         self.pw_ui(ctx);
         self.history_ui(ctx);
         self.licenses_ui(ctx);
@@ -5236,6 +5404,21 @@ fn licenses_text() -> Vec<String> {
     s.lines().map(String::from).collect()
 }
 
+/// Clic sur une case `[ ]` / `[x]` en début de ligne (le clic y a posé le curseur) : la coche.
+fn toggle_checkbox(d: &mut Document) {
+    let b = &mut d.buf;
+    if !b.sel.is_empty() || !b.extra.is_empty() {
+        return;
+    }
+    let h = b.sel.head;
+    let l = b.line_of(h);
+    let ls = b.line_start(l);
+    let Some((c, on)) = editor::checkbox_at(&b.line_text(l)) else { return };
+    if (ls + c..=ls + c + 3).contains(&h) {
+        b.replace(ls + c + 1, ls + c + 2, if on { " " } else { "x" }, Sel::caret(h));
+    }
+}
+
 fn is_markdown(lang: &str) -> bool {
     lang.to_lowercase().starts_with("markdown")
 }
@@ -5453,6 +5636,48 @@ mod tests {
         app.quick_note(&ctx, true);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "idée 1\nidée 2!");
         let _ = std::fs::remove_dir_all(data_dir());
+    }
+
+    #[test]
+    fn checkboxes_tables_tasks_and_qr() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![]);
+        app.doc_mut().lang = "Markdown".into();
+        // Case : un clic dans `[ ]` la coche, un autre la décoche ; ailleurs, rien.
+        app.doc_mut().buf.set_text("  - [ ] pain\n- [x] lait", Sel::caret(5));
+        toggle_checkbox(app.doc_mut());
+        assert_eq!(app.doc().buf.text(), "  - [x] pain\n- [x] lait");
+        toggle_checkbox(app.doc_mut());
+        assert_eq!(app.doc().buf.text(), "  - [ ] pain\n- [x] lait");
+        app.doc_mut().buf.sel = Sel::caret(10);
+        toggle_checkbox(app.doc_mut());
+        assert_eq!(app.doc().buf.text(), "  - [ ] pain\n- [x] lait");
+        // Tâches : les cases non cochées seulement.
+        app.run(&ctx, Cmd::Tasks);
+        assert_eq!(app.results.hits, 1);
+        // Tableau : Tab aligne et sélectionne la cellule suivante ; après la dernière, une ligne neuve.
+        app.doc_mut().buf.set_text("x\n|a|bb|\n|-|-|\n|ccc|d|\ny", Sel::caret(3));
+        assert!(app.md_table(0, Some(true)));
+        let d = app.doc();
+        assert_eq!(d.buf.text(), "x\n| a   | bb  |\n| --- | --- |\n| ccc | d   |\ny");
+        assert_eq!(d.buf.slice(d.buf.sel.anchor, d.buf.sel.head), "bb");
+        assert!(app.md_table(0, Some(true)));
+        assert_eq!(app.doc().buf.slice(app.doc().buf.sel.anchor, app.doc().buf.sel.head), "ccc", "saute la ligne de tirets");
+        let end = app.doc().buf.text().find("d ").unwrap();
+        app.doc_mut().buf.sel = Sel::caret(end);
+        assert!(app.md_table(0, Some(true)));
+        assert_eq!(app.doc().buf.text(), "x\n| a   | bb  |\n| --- | --- |\n| ccc | d   |\n|     |     |\ny");
+        assert!(app.md_table(0, Some(false)));
+        assert_eq!(app.doc().buf.slice(app.doc().buf.sel.anchor, app.doc().buf.sel.head), "d");
+        app.doc_mut().buf.sel = Sel::caret(0);
+        assert!(!app.md_table(0, None));
+        // QR code de la sélection, et texte trop long.
+        app.doc_mut().buf.set_text("https://example.com", Sel::caret(0));
+        app.run(&ctx, Cmd::QrCode);
+        assert!(app.qr.as_ref().is_some_and(|q| q.as_ref().is_ok_and(|(n, d)| *n >= 21 && d.len() == n * n)));
+        app.doc_mut().buf.set_text(&"x".repeat(5000), Sel::caret(0));
+        app.run(&ctx, Cmd::QrCode);
+        assert!(app.qr.as_ref().is_some_and(|q| q.is_err()));
     }
 
     #[test]
