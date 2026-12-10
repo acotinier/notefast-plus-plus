@@ -50,7 +50,7 @@ def shot(name, docs, active=0, theme="Ocean", lang="en", cmds="", wrap=False, **
 
 
 if __name__ == "__main__":
-    which = sys.argv[2:] or ["main", "split", "light", "multicursor", "palette", "symbols", "folder", "codeshot", "markdown", "hex"]
+    which = sys.argv[2:] or ["main", "split", "light", "multicursor", "palette", "symbols", "folder", "codeshot", "markdown", "hex", "table"]
     if "main" in which:
         # Code plié et signets, interface en anglais.
         shot("main", [doc("src/editor.rs", marks=[13, 17])], cmds="FoldAll")
@@ -84,3 +84,5 @@ if __name__ == "__main__":
         shot("markdown", [doc("README.md")], theme="One Dark", spell="off")
     if "hex" in which:
         shot("hex", [doc("assets/icon.ico")], theme="One Dark", cmds="HexView")
+    if "table" in which:
+        shot("table", [doc("docs/sample.csv")], theme="One Dark", cmds="TableView")

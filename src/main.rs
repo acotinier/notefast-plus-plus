@@ -18,6 +18,7 @@ mod single;
 mod spell;
 mod update;
 mod symbols;
+mod table;
 mod theme;
 mod tree;
 mod shot;
@@ -50,7 +51,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    About, CheckUpdate, Licenses, History, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, History, TableView, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -62,7 +63,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, TableView, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -122,6 +123,7 @@ impl Cmd {
             Licenses => t("Licences open source…"),
             OpenLog => t("Journal des erreurs"),
             History => t("Historique du fichier…"),
+            TableView => t("Vue tableau (CSV, TSV)"),
             OpenDataDir => t("Ouvrir le dossier des réglages"),
             ExportSettings => t("Exporter les réglages…"),
             ImportSettings => t("Importer des réglages…"),
@@ -270,6 +272,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (CTRL, Key::Backslash, Cmd::Split),
     (Modifiers::NONE, Key::F8, Cmd::OtherView),
     (CTRL_ALT, Key::C, Cmd::Compare),
+    (CTRL_ALT, Key::T, Cmd::TableView),
     (Modifiers::SHIFT, Key::F7, Cmd::PrevDiff),
     (Modifiers::NONE, Key::F7, Cmd::NextDiff),
     (CTRL, Key::F2, Cmd::ToggleMark),
@@ -623,6 +626,8 @@ struct App {
     pdf: Option<std::sync::mpsc::Receiver<String>>,
     /// Onglets affichés en hexadécimal, et les octets du texte non enregistré (onglet, version).
     hex: std::collections::HashSet<u64>,
+    /// Onglets affichés en tableau (CSV/TSV), avec leur découpage.
+    table: HashMap<u64, TableView>,
     hex_bytes: ((u64, u64), Arc<Vec<u8>>),
     hex_edit: HashMap<u64, HexEdit>,
     about: bool,
@@ -757,6 +762,7 @@ impl App {
             md_scroll: (-1.0, 0.0),
             pdf: None,
             hex: Default::default(),
+            table: HashMap::new(),
             hex_bytes: ((0, u64::MAX), Default::default()),
             hex_edit: HashMap::new(),
             about: false,
@@ -2106,6 +2112,130 @@ impl App {
     }
 
 /// À propos : nom, version, auteur, licence, liens ; mise à jour, informations, licences tierces.
+    fn table_ui(&mut self, ui: &mut egui::Ui, i: usize) {
+        let pal = self.pal();
+        ui.painter().rect_filled(ui.max_rect(), 0.0, pal.bg);
+        let font = egui::FontId::monospace(self.cfg.font_size);
+        let (cw, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font) + 6.0));
+        let d = &self.docs[i];
+        let uid = d.uid;
+        let Some(tv) = self.table.get_mut(&uid) else { return };
+        if tv.version != d.buf.version {
+            let text = d.buf.text();
+            let ext = d.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            tv.sep = table::detect(text.lines().next().unwrap_or(""), &ext);
+            tv.rows = table::parse(&text, tv.sep);
+            tv.version = d.buf.version;
+            let ncol = tv.rows.iter().map(Vec::len).max().unwrap_or(0);
+            tv.widths = (0..ncol)
+                .map(|c| {
+                    let n = tv.rows.iter().take(5000).filter_map(|r| r.get(c)).map(|x| x.text.lines().next().unwrap_or("").chars().count()).max().unwrap_or(0);
+                    n.clamp(3, 40) as f32 * cw + 16.0
+                })
+                .collect();
+            tv.resort();
+        }
+        let dark = theme::is_dark(pal.bg);
+        let color = |c: usize| theme::mix(COL_COLORS[c % COL_COLORS.len()], pal.fg, if dark { 0.15 } else { 0.45 });
+        let num_w = (tv.rows.len().max(1).ilog10() + 1) as f32 * cw + 16.0;
+        let total_w = num_w + tv.widths.iter().sum::<f32>();
+        // Colonne sous l'abscisse x (relative au début de la ligne).
+        let col_at = |widths: &[f32], x: f32| {
+            let mut left = num_w;
+            widths.iter().position(|w| {
+                left += w;
+                x < left
+            })
+        };
+        let mut commit = None;
+        let sep_names = [(',', t("virgule")), (';', t("point-virgule")), ('\t', t("tabulation"))];
+        let sep_name = sep_names.iter().find(|s| s.0 == tv.sep).map_or("?", |s| s.1);
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.label(RichText::new(tf!(
+                "{} lignes · séparateur : {} · clic sur un en-tête pour trier, double-clic sur une cellule pour la modifier",
+                "{} rows · separator: {} · click a header to sort, double-click a cell to edit it",
+                tv.rows.len().saturating_sub(1),
+                sep_name
+            )).color(pal.muted).small());
+        });
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        egui::ScrollArea::horizontal().id_salt(("table_h", uid)).auto_shrink(false).show(ui, |ui| {
+            let paint_row = |ui: &egui::Ui, rect: Rect, row: &[table::Cell], num: String, header: bool, sort: Option<(usize, bool)>, widths: &[f32]| {
+                let p = ui.painter_at(rect);
+                p.text(pos2(rect.left() + num_w - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, num, font.clone(), pal.muted);
+                let mut x = rect.left() + num_w;
+                for (c, w) in widths.iter().enumerate() {
+                    let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
+                    p.vline(x, rect.y_range(), egui::Stroke::new(1.0, pal.border));
+                    if let Some(v) = row.get(c) {
+                        let mut s = v.text.lines().next().unwrap_or("").to_string();
+                        if v.text.contains('\n') {
+                            s.push_str(" ⏎");
+                        }
+                        if header && let Some((_, asc)) = sort.filter(|s| s.0 == c) {
+                            s.push_str(if asc { " ▲" } else { " ▼" });
+                        }
+                        let col = if header { pal.accent } else { color(c) };
+                        ui.painter_at(cell.shrink2(vec2(6.0, 0.0))).text(pos2(x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, s, font.clone(), col);
+                    }
+                    x += w;
+                }
+            };
+            if let Some(head) = tv.rows.first() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(total_w, row_h), egui::Sense::click());
+                ui.painter().rect_filled(rect, 0.0, pal.panel);
+                paint_row(ui, rect, head, String::new(), true, tv.sort, &tv.widths);
+                if resp.clicked()
+                    && let Some(c) = resp.interact_pointer_pos().and_then(|p| col_at(&tv.widths, p.x - rect.left()))
+                {
+                    tv.sort = match tv.sort {
+                        Some((s, true)) if s == c => Some((c, false)),
+                        Some((s, false)) if s == c => None,
+                        _ => Some((c, true)),
+                    };
+                    tv.resort();
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            egui::ScrollArea::vertical().id_salt(("table_v", uid)).auto_shrink(false).show_rows(ui, row_h, tv.order.len(), |ui, range| {
+                for k in range {
+                    let r = tv.order[k];
+                    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, row_h), egui::Sense::click());
+                    if k % 2 == 1 {
+                        ui.painter().rect_filled(rect, 0.0, theme::mix(pal.bg, pal.fg, 0.035));
+                    }
+                    paint_row(ui, rect, &tv.rows[r], r.to_string(), false, None, &tv.widths);
+                    if resp.double_clicked()
+                        && let Some(c) = resp.interact_pointer_pos().and_then(|p| col_at(&tv.widths, p.x - rect.left()))
+                        && let Some(cell) = tv.rows[r].get(c)
+                    {
+                        tv.edit = Some((r, c, cell.text.clone(), true));
+                    }
+                    if let Some((er, ec, s, first)) = &mut tv.edit
+                        && *er == r
+                    {
+                        let x = rect.left() + num_w + tv.widths[..*ec].iter().sum::<f32>();
+                        let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(tv.widths[*ec].max(160.0), row_h));
+                        let te = ui.put(cell, egui::TextEdit::singleline(s).font(font.clone()).margin(vec2(6.0, 2.0)));
+                        if std::mem::take(first) {
+                            te.request_focus();
+                        } else if te.lost_focus() {
+                            let keep = !ui.input(|i| i.key_pressed(Key::Escape));
+                            let c = &tv.rows[*er][*ec];
+                            if keep && *s != c.text {
+                                commit = Some((c.a, c.b, table::quote(s, tv.sep)));
+                            }
+                            tv.edit = None;
+                        }
+                    }
+                }
+            });
+        });
+        if let Some((a, b, s)) = commit {
+            self.docs[i].buf.replace(a, b, &s, Sel::caret(a));
+        }
+    }
+
     fn history_ui(&mut self, ctx: &egui::Context) {
         let Some((file, list)) = &self.hist else { return };
         let (file, pal) = (file.clone(), self.pal());
@@ -2624,6 +2754,14 @@ impl App {
                 self.update_rx = Some(rx);
                 self.status = t("Recherche d'une mise à jour…").into();
             }
+            Cmd::TableView => {
+                let uid = self.doc().uid;
+                if self.table.remove(&uid).is_some() {
+                    self.focus_editor(ctx);
+                } else {
+                    self.table.insert(uid, TableView { version: u64::MAX, ..Default::default() });
+                }
+            }
             Cmd::HexView => {
                 let uid = self.doc().uid;
                 if self.hex.contains(&uid) {
@@ -2947,6 +3085,10 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
                 ui.checkbox(&mut self.cfg.line_numbers, t("Numéros de ligne"));
                 ui.checkbox(&mut self.cfg.indent_guides, Cmd::ToggleIndentGuides.label());
                 ui.checkbox(&mut self.cfg.minimap, Cmd::ToggleMinimap.label());
+                let mut table = self.table.contains_key(&self.doc().uid);
+                if ui.checkbox(&mut table, Cmd::TableView.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::TableView)).changed() {
+                    cmds.push(Cmd::TableView);
+                }
                 let mut hex = self.hex.contains(&self.doc().uid);
                 if ui.checkbox(&mut hex, Cmd::HexView.label()).on_hover_text(App::shortcut_text(ui.ctx(), Cmd::HexView)).changed() {
                     cmds.push(Cmd::HexView);
@@ -3389,6 +3531,9 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
     fn show_doc(&mut self, ui: &mut egui::Ui, i: usize) {
         if self.hex.contains(&self.docs[i].uid) {
             return self.hex_ui(ui, i);
+        }
+        if self.table.contains_key(&self.docs[i].uid) {
+            return self.table_ui(ui, i);
         }
         let theme = self.applied.as_ref().unwrap().0.clone();
         let d = &mut self.docs[i];
@@ -4250,6 +4395,46 @@ fn icon_button(ui: &mut egui::Ui, pal: &theme::Palette, icon: Icon) -> egui::Res
     r
 }
 
+/// Couleurs des colonnes de la vue tableau (mêlées au texte du thème pour rester lisibles).
+const COL_COLORS: [Color32; 6] = [
+    Color32::from_rgb(97, 175, 239),
+    Color32::from_rgb(229, 160, 80),
+    Color32::from_rgb(130, 190, 100),
+    Color32::from_rgb(198, 120, 221),
+    Color32::from_rgb(70, 180, 190),
+    Color32::from_rgb(224, 108, 117),
+];
+
+/// Vue tableau d'un onglet : découpage du texte (refait quand il change), largeurs, tri (vue
+/// seulement : le fichier garde son ordre) et cellule en cours de modification.
+#[derive(Default)]
+struct TableView {
+    version: u64,
+    sep: char,
+    rows: Vec<Vec<table::Cell>>,
+    widths: Vec<f32>,
+    /// (colonne, croissant)
+    sort: Option<(usize, bool)>,
+    /// Lignes affichées sous l'en-tête, dans l'ordre du tri.
+    order: Vec<usize>,
+    /// (ligne, colonne, texte, focus à donner)
+    edit: Option<(usize, usize, String, bool)>,
+}
+
+impl TableView {
+    fn resort(&mut self) {
+        self.order = (1..self.rows.len()).collect();
+        if let Some((c, asc)) = self.sort {
+            let rows = &self.rows;
+            let key = |r: usize| rows[r].get(c).map_or("", |x| x.text.as_str());
+            self.order.sort_by(|&x, &y| {
+                let o = table::cmp(key(x), key(y));
+                if asc { o } else { o.reverse() }
+            });
+        }
+    }
+}
+
 /// Pour les noms de fichier (pas de « : » sous Windows) : « 2026-12-10 15h30m12s ».
 fn stamp() -> String {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -4694,6 +4879,38 @@ mod tests {
         app.run(&ctx, Cmd::Undo);
         assert_eq!(app.doc().buf.text(), "un\nDEUX\ntrois\n");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn table_view_sorts_and_edits_cells() {
+        let dir = std::env::temp_dir().join(format!("notefast_table_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("prix.csv");
+        std::fs::write(&f, "nom;prix\npomme;2,5\n\"poire; bio\";10\nkiwi;9\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![f.clone()]);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        };
+        frame(&mut app, vec![egui::Event::Key { key: Key::T, physical_key: None, pressed: true, repeat: false, modifiers: CTRL_ALT }]);
+        frame(&mut app, vec![]);
+        let uid = app.doc().uid;
+        let tv = &app.table[&uid];
+        assert_eq!((tv.sep, tv.rows.len(), tv.rows[2][0].text.as_str()), (';', 4, "poire; bio"));
+        let tv = app.table.get_mut(&uid).unwrap();
+        tv.sort = Some((1, false));
+        tv.resort();
+        assert_eq!(tv.order, [2, 3, 1], "10, 9, 2,5 : tri numérique décroissant");
+        // Modifier une cellule : le texte du fichier change, entre guillemets s'il le faut.
+        tv.edit = Some((3, 0, String::new(), true));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("kiwi; gold".into())]);
+        frame(&mut app, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.doc().buf.text(), "nom;prix\npomme;2,5\n\"poire; bio\";10\n\"kiwi; gold\";9\n");
+        assert_eq!(app.table[&uid].rows[3][0].text, "kiwi; gold", "découpage refait");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

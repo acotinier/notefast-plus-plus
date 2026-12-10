@@ -1,0 +1,21 @@
+city,country,population,area_km2,founded,note
+Tokyo,Japan,13960000,2194,1457,"capital, largest metro area"
+Delhi,India,16787941,1484,-1200,
+Shanghai,China,24870895,6341,751,"port city, ""the Pearl of the Orient"""
+São Paulo,Brazil,12325232,1521,1554,
+Mexico City,Mexico,9209944,1485,1325,built on a lake
+Cairo,Egypt,10230350,3085,969,
+Mumbai,India,12478447,603,1507,
+Beijing,China,21893095,16411,-1045,
+Osaka,Japan,2752412,225,645,
+New York,United States,8804190,783,1624,"five boroughs"
+Karachi,Pakistan,14910352,3780,1729,
+Buenos Aires,Argentina,3121707,203,1536,
+Istanbul,Turkey,15462452,5343,-660,spans two continents
+Kolkata,India,4496694,206,1690,
+Lagos,Nigeria,15388000,1171,1472,
+Manila,Philippines,1846513,43,1571,
+Paris,France,2102650,105,-250,
+Moscow,Russia,13010112,2511,1147,
+Lima,Peru,9751000,2672,1535,
+London,United Kingdom,8799800,1572,47,
