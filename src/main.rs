@@ -10,6 +10,7 @@ mod editor;
 mod export;
 mod grep;
 mod highlight;
+mod history;
 mod i18n;
 mod ops;
 mod shell;
@@ -49,7 +50,7 @@ enum Cmd {
     Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
     MacroRecord, MacroPlay, MacroPlayToEnd,
     Palette, GoAnything, Escape,
-    About, CheckUpdate, Licenses, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
+    About, CheckUpdate, Licenses, History, OpenLog, OpenDataDir, ExportSettings, ImportSettings, CodeShot, MdPreview, HexView, OpenFolder, ToggleFolder, ColumnEditor, ToggleMinimap, ToggleWhitespace, ToggleIndentGuides, GotoBrace, InsertDate, FullScreen, AlwaysOnTop, B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
 }
 
 impl Cmd {
@@ -61,7 +62,7 @@ impl Cmd {
             FindPrev, GoTo, GoAnything, Undo, Redo, SelectAll, Duplicate, DeleteLine, MoveUp, MoveDown, Comment, Upper, Lower,
             TitleCase, InvertCase, TrimTrailing, SelectNext, SelectAllOcc, CursorUp, CursorDown,
             ToggleMark, NextMark, PrevMark, ClearMarks, Fold, Unfold, FoldAll, UnfoldAll, Split, OtherView, Symbols, Complete, Compare, NextDiff, PrevDiff, KeyBindings, Print, ExportHtml, ExportPdf,
-            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
+            MacroRecord, MacroPlay, MacroPlayToEnd, CodeShot, MdPreview, HexView, CheckUpdate, Licenses, About, History, OpenLog, OpenDataDir, ExportSettings, ImportSettings, OpenFolder, ToggleFolder, ColumnEditor, GotoBrace, InsertDate, FullScreen, AlwaysOnTop,
             B64Enc, B64Dec, UrlEnc, UrlDec, JsonPretty, JsonMinify,
         ];
         v.extend(ops::LineOp::ALL.map(Lines));
@@ -120,6 +121,7 @@ impl Cmd {
             CheckUpdate => t("Rechercher une mise à jour"),
             Licenses => t("Licences open source…"),
             OpenLog => t("Journal des erreurs"),
+            History => t("Historique du fichier…"),
             OpenDataDir => t("Ouvrir le dossier des réglages"),
             ExportSettings => t("Exporter les réglages…"),
             ImportSettings => t("Importer des réglages…"),
@@ -257,6 +259,7 @@ const SHORTCUTS: &[(Modifiers, Key, Cmd)] = &[
     (Modifiers::ALT, Key::Num0, Cmd::FoldAll),
     (CTRL_SHIFT, Key::F, Cmd::FindInFiles),
     (CTRL, Key::F, Cmd::Find),
+    (CTRL_ALT, Key::H, Cmd::History),
     (CTRL_SHIFT, Key::H, Cmd::HexView),
     (CTRL, Key::H, Cmd::Replace),
     (Modifiers::ALT, Key::F3, Cmd::SelectAllOcc),
@@ -625,6 +628,8 @@ struct App {
     about: bool,
     /// Fenêtre des licences : ouverte, et son texte (préparé à la première ouverture).
     licenses: Option<Vec<String>>,
+    /// Fenêtre « Historique du fichier » : le fichier et ses versions.
+    hist: Option<(PathBuf, Vec<(PathBuf, String, u64)>)>,
     about_icon: Option<egui::TextureHandle>,
     status: String,
     /// (message, heure d'apparition) : les messages d'état s'effacent après quelques secondes.
@@ -756,6 +761,7 @@ impl App {
             hex_edit: HashMap::new(),
             about: false,
             licenses: None,
+            hist: None,
             about_icon: None,
             status: String::new(),
             status_seen: (String::new(), 0.0),
@@ -1038,6 +1044,11 @@ impl App {
                     self.docs[i].lang = self.detect_lang(&path, &self.docs[i].buf.line_text(0));
                 }
                 self.add_recent(&path);
+                if !cfg!(test) && !path.starts_with(data_dir()) {
+                    if let Err(e) = history::snapshot(&data_dir(), &path, &stamp()) {
+                        log(&format!("history {} : {e}", path.display()));
+                    }
+                }
                 self.status = tf!("Enregistré : {}", "Saved: {}", path.display());
                 true
             }
@@ -2095,6 +2106,78 @@ impl App {
     }
 
 /// À propos : nom, version, auteur, licence, liens ; mise à jour, informations, licences tierces.
+    fn history_ui(&mut self, ctx: &egui::Context) {
+        let Some((file, list)) = &self.hist else { return };
+        let (file, pal) = (file.clone(), self.pal());
+        let mut open = true;
+        let mut act = None;
+        let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        egui::Window::new(tf!("Historique de {}", "History of {}", name)).id(Id::unique("history")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            dialog_look(ui, &pal);
+            ui.set_min_width(460.0);
+            if list.is_empty() {
+                ui.label(t("Aucune version pour l'instant : une copie est gardée à chaque enregistrement."));
+            }
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for (i, (_, when, size)) in list.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(when).monospace());
+                        ui.label(RichText::new(tf!("{:.1} Ko", "{:.1} KB", *size as f64 / 1024.0)).color(pal.muted).small());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(t("Restaurer")).on_hover_text(t("Remplace le texte de l'onglet par cette version (Ctrl+Z pour revenir)")).clicked() {
+                                act = Some((i, 2));
+                            }
+                            if ui.button(t("Comparer")).on_hover_text(t("Ouvre cette version à côté du fichier, différences surlignées")).clicked() {
+                                act = Some((i, 1));
+                            }
+                            if ui.button(t("Ouvrir")).clicked() {
+                                act = Some((i, 0));
+                            }
+                        });
+                    });
+                }
+            });
+            ui.label(RichText::new(t("Les 50 dernières versions, gardées dans le dossier des réglages.")).color(pal.muted).small());
+        });
+        if !open {
+            self.hist = None;
+        }
+        let Some((i, what)) = act else { return };
+        let snap = self.hist.as_ref().unwrap().1[i].0.clone();
+        self.history_act(&file, &snap, what);
+    }
+
+    /// 0 : ouvrir la version dans un onglet, 1 : la comparer au fichier, 2 : la restaurer.
+    fn history_act(&mut self, file: &Path, snap: &Path, what: u8) {
+        let snap = snap.to_path_buf();
+        let Some(cur) = self.docs.iter().position(|d| d.path.as_deref() == Some(file)) else { return };
+        let uid = self.docs[cur].uid;
+        if what == 2 {
+            match Document::load(0, &snap) {
+                Ok(v) => {
+                    self.active = cur;
+                    let text = v.buf.text();
+                    self.doc_mut().buf.set_text(&text, Sel::caret(0));
+                    self.status = t("Version restaurée : Ctrl+S pour la garder, Ctrl+Z pour revenir").into();
+                }
+                Err(e) => self.status = logged(tf!("Impossible d'ouvrir {} : {e}", "Could not open {}: {e}", snap.display())),
+            }
+            return;
+        }
+        self.open_path(&snap);
+        self.cfg.recent.retain(|p| p != &snap);
+        if what == 1 {
+            let old = self.doc().uid;
+            if self.compare.is_some() {
+                self.toggle_compare();
+            }
+            self.active = self.docs.iter().position(|d| d.uid == uid).unwrap_or(cur);
+            self.other = Some(old);
+            self.toggle_compare();
+        }
+        self.hist = None;
+    }
+
     fn about_ui(&mut self, ctx: &egui::Context) {
         if !self.about {
             return;
@@ -2494,6 +2577,10 @@ impl App {
             Cmd::MdPreview => self.cfg.md_preview ^= true,
             Cmd::About => self.about = true,
             Cmd::Licenses => self.licenses = Some(licenses_text()),
+            Cmd::History => match self.doc().path.clone() {
+                Some(p) => self.hist = Some((p.clone(), history::list(&data_dir(), &p))),
+                None => self.status = t("L'historique d'un fichier commence à son premier enregistrement").into(),
+            },
             Cmd::OpenLog => {
                 if log_path().is_file() {
                     self.open_path(&log_path());
@@ -2761,6 +2848,7 @@ impl App {
                 });
                 item(ui, Cmd::ReopenClosed, cmds);
                 item(ui, Cmd::Reload, cmds);
+                item(ui, Cmd::History, cmds);
                 ui.separator();
                 item(ui, Cmd::Save, cmds);
                 item(ui, Cmd::SaveAs, cmds);
@@ -3673,6 +3761,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         self.palette_ui(ctx);
         self.shot_ui(ctx);
         self.about_ui(ctx);
+        self.history_ui(ctx);
         self.licenses_ui(ctx);
         let mut act = None;
         let mut open = self.find.open;
@@ -4161,6 +4250,12 @@ fn icon_button(ui: &mut egui::Ui, pal: &theme::Palette, icon: Icon) -> egui::Res
     r
 }
 
+/// Pour les noms de fichier (pas de « : » sous Windows) : « 2026-12-10 15h30m12s ».
+fn stamp() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}h{:02}m{:02}s", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
 /// Date et heure locales, « 2026-12-09 15:42 » (triable, comprise partout).
 fn local_time() -> String {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -4572,6 +4667,33 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
         let _ = ctx.run_ui(input, |ui| app.frame(ui));
         assert!(app.about && app.licenses.is_some());
+    }
+
+    #[test]
+    fn history_compare_and_restore() {
+        let root = std::env::temp_dir().join(format!("notefast_histui_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let f = root.join("notes.txt");
+        std::fs::write(&f, "un\ndeux\n").unwrap();
+        history::snapshot(&root, &f, "2026-12-10 10h00m00s").unwrap();
+        std::fs::write(&f, "un\nDEUX\ntrois\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_ctx(&ctx, single::Start::Standalone, vec![f.clone()]);
+        let snap = history::list(&root, &f)[0].0.clone();
+        app.history_act(&f, &snap, 1);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))), ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| app.frame(ui));
+        assert_eq!(app.doc().path.as_deref(), Some(f.as_path()), "le fichier reste actif, la version à côté");
+        let other = app.docs.iter().find(|d| Some(d.uid) == app.other).unwrap();
+        assert_eq!(other.title(), "notes (2026-12-10 10h00m00s).txt");
+        assert!(app.compare.is_some() && !app.doc().view.diff.is_empty());
+        assert!(!app.cfg.recent.contains(&snap));
+        app.history_act(&f, &snap, 2);
+        assert_eq!(app.doc().buf.text(), "un\ndeux\n");
+        app.run(&ctx, Cmd::Undo);
+        assert_eq!(app.doc().buf.text(), "un\nDEUX\ntrois\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
