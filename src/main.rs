@@ -5473,6 +5473,15 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
+        // Version, puis on quitte sans fenêtre (installeurs, winget). Programme fenêtré : on
+        // s'attache à la console qui l'a lancé pour y écrire.
+        Some("--version" | "-v") => {
+            unsafe {
+                let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+            }
+            println!("Notefast++ {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         Some("--unregister") => {
             shell::set_menu(false, "");
             shell::set_open_with(false);
