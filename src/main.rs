@@ -5511,13 +5511,49 @@ fn main() -> eframe::Result {
     if cfg.on_top {
         viewport = viewport.with_always_on_top();
     }
-    let opts = eframe::NativeOptions { viewport, ..Default::default() };
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let start = single::start(&data_dir(), &args);
     if matches!(start, single::Start::Forwarded) {
         return Ok(());
     }
-    eframe::run_native("Notefast++", opts, Box::new(|cc| Ok(Box::new(App::new(cc, start, args)))))
+    // OpenGL d'abord. Sans pilote graphique (Windows Server, machine virtuelle, bureau à distance),
+    // Windows n'offre qu'OpenGL 1.1, trop ancien : Direct3D 12 prend le relais.
+    // NOTEFAST_SOFTWARE_GL=1 provoque ce cas, pour l'essayer sur un poste normal.
+    let mut opts = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+    if std::env::var_os("NOTEFAST_SOFTWARE_GL").is_some() {
+        opts.glow_options.hardware_acceleration = eframe::egui_glow::HardwareAcceleration::Off;
+        // Et Direct3D sans la carte graphique, comme sur un serveur.
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut opts.wgpu_options.wgpu_setup {
+            c.native_adapter_selector = Some(Arc::new(|all, _| {
+                let a = all.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu).ok_or("pas de rendu logiciel")?;
+                log(&format!("Rendu : {}", a.get_info().name));
+                Ok(a.clone())
+            }));
+        }
+    }
+    // Pris par le premier moteur qui arrive à créer l'application.
+    let init = std::cell::RefCell::new(Some((start, args)));
+    let run = |opts| {
+        eframe::run_native("Notefast++", opts, Box::new(|cc| {
+            let (start, args) = init.borrow_mut().take().ok_or("application déjà créée")?;
+            Ok(Box::new(App::new(cc, start, args)))
+        }))
+    };
+    let Err(gl) = run(opts.clone()) else { return Ok(()) };
+    log(&format!("OpenGL : {gl}"));
+    if init.borrow().is_none() {
+        return Err(gl); // l'application tournait déjà : ce n'est pas un problème de démarrage
+    }
+    opts.renderer = eframe::Renderer::Wgpu;
+    let Err(dx) = run(opts) else { return Ok(()) };
+    log(&format!("Direct3D 12 : {dx}"));
+    i18n::set(&cfg.ui_lang);
+    let msg = tf!(
+        "Impossible d'ouvrir la fenêtre : ni OpenGL 2 ni Direct3D 12 ne fonctionnent sur ce poste.\n\nOpenGL : {gl}\nDirect3D 12 : {dx}",
+        "Could not open the window: neither OpenGL 2 nor Direct3D 12 works on this computer.\n\nOpenGL: {gl}\nDirect3D 12: {dx}"
+    );
+    MessageDialog::new().set_title("Notefast++").set_description(msg).set_level(MessageLevel::Error).show();
+    Err(dx)
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ Notefast++ keeps what makes it good (instant start, tabs, syntax highlighting, e
   - Each multi-cursor edit is a single undo step.
 - **Hot exit**: close the editor with unsaved tabs, even never-saved "new 1" tabs, and they all come back exactly as you left them.
 - **File watching**: files changed by another program are reloaded. A log you are reading at the end keeps following new lines, and the reload can be undone.
+- **Works without a graphics card**: on Windows Server, in a virtual machine or over Remote Desktop, where Windows has no usable OpenGL driver, the window is drawn with Direct3D 12 in software instead.
 - **Single instance**: opening a file from Explorer adds a tab to the running window.
 - **Encodings**: UTF-8, UTF-8 with BOM, UTF-16 LE/BE and ANSI (Windows-1252), detected on load and switchable from the status bar. Line endings (CRLF / LF / CR) are kept on save.
 - **Find and replace**: regex, match case, whole word, "Select all" (one cursor per match), "List all" (matching lines in a panel). Occurrences of the word under the caret are highlighted.
