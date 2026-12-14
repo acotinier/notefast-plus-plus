@@ -1,6 +1,6 @@
 [package]
 name = "notefast"
-version = "0.26.3"
+version = "0.26.4"
 rust-version = "1.95"
 edition = "2024"
 authors = ["Alexis (acotinier)"]
@@ -20,10 +20,11 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 rfd = "0.18"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wgpu_no_default_features"] }
-# Rendu de secours sans pilote OpenGL (Windows Server, machines virtuelles, bureau à distance) :
-# Direct3D 12, que Windows sait calculer sans carte graphique (WARP). Même version que celle d'eframe.
-wgpu = { version = "30.0", default-features = false, features = ["std", "dx12", "wgsl"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
+# Rendu de secours sans pilote OpenGL (src/soft.rs) : la même gestion de fenêtre qu'eframe, et
+# l'affichage d'un tampon de pixels par GDI.
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard"] }
+softbuffer = { version = "0.4.8", default-features = false }
 two-face = { version = "0.5", default-features = false, features = ["syntect-default-onig"] }
 syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
 # Seul `\n` est un saut de ligne (le texte est normalisé au chargement), comme dans Notepad++.

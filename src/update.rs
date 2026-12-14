@@ -92,6 +92,13 @@ pub fn relaunch(exe: &Path) {
     let _ = Command::new(exe).env("NOTEFAST_WAIT_PID", std::process::id().to_string()).spawn();
 }
 
+/// Relance le même exe, avec les mêmes fichiers, sur le rendu sans carte graphique.
+pub fn relaunch_software() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).args(std::env::args_os().skip(1)).env("NOTEFAST_WAIT_PID", std::process::id().to_string()).env("NOTEFAST_SOFTWARE", "1").spawn();
+    }
+}
+
 /// Au démarrage : attend la fin de l'ancienne copie après une mise à jour, efface l'ancien exe.
 pub fn on_start() {
     if let Some(pid) = std::env::var("NOTEFAST_WAIT_PID").ok().and_then(|p| p.parse().ok()) {

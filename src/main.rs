@@ -25,6 +25,7 @@ mod table;
 mod theme;
 mod tree;
 mod shot;
+mod soft;
 
 use buffer::Sel;
 use i18n::t;
@@ -704,7 +705,7 @@ struct App {
     /// Ce que montre la vague rouge : (uid, version, lignes visibles) par document.
     spell_seen: HashMap<u64, (u64, (usize, usize), String)>,
     /// Frappe en cours : (onglet, version, depuis) ; l'orthographe attend une pause.
-    spell_wait: Option<(u64, u64, std::time::Instant)>,
+    spell_wait: Option<(u64, u64, (usize, usize), std::time::Instant)>,
     /// Menu contextuel sur une faute : (début, fin, mot, suggestions).
     spell_menu: Option<(usize, usize, String, Vec<String>)>,
     keys_ui: KeysUi,
@@ -4150,7 +4151,7 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
             self.active = i;
         }
         self.check_spelling(i);
-        if self.spell_wait.is_some_and(|w| w.2.elapsed() < std::time::Duration::from_millis(300)) {
+        if self.spell_wait.is_some_and(|w| w.3.elapsed() < std::time::Duration::from_millis(300)) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(310));
         }
         if resp.secondary_clicked() {
@@ -4371,16 +4372,16 @@ Alt+glisser ou Alt+Maj+flèches : sélection en colonne
         if self.spell_seen.get(&d.uid) == Some(&key) {
             return;
         }
-        // Pendant la frappe, on vérifie après 300 ms de pause : relire les commentaires à chaque
-        // touche coûtait ~25 ms. Les fautes déjà trouvées suivent le texte (View).
-        if d.buf.typing() && self.spell_seen.get(&d.uid).is_some_and(|k| k.1 == key.1 && k.2 == key.2) {
+        // Pendant la frappe ou le défilement, on vérifie après 300 ms de pause : relire les
+        // commentaires à chaque image coûtait ~20 ms. Les fautes déjà trouvées suivent le texte (View).
+        if self.spell_seen.get(&d.uid).is_some_and(|k| (d.buf.typing() || k.0 == key.0) && k.2 == key.2) {
             match self.spell_wait {
-                Some((u, v, t)) if (u, v) == (d.uid, d.buf.version) => {
+                Some((u, v, l, t)) if (u, v, l) == (d.uid, key.0, key.1) => {
                     if t.elapsed() < std::time::Duration::from_millis(300) {
                         return;
                     }
                 }
-                _ => return self.spell_wait = Some((d.uid, d.buf.version, std::time::Instant::now())),
+                _ => return self.spell_wait = Some((d.uid, key.0, key.1, std::time::Instant::now())),
             }
         }
         if self.speller.as_ref().is_none_or(|s| s.0 != lang) {
@@ -5516,44 +5517,38 @@ fn main() -> eframe::Result {
     if matches!(start, single::Start::Forwarded) {
         return Ok(());
     }
-    // OpenGL d'abord. Sans pilote graphique (Windows Server, machine virtuelle, bureau à distance),
-    // Windows n'offre qu'OpenGL 1.1, trop ancien : Direct3D 12 prend le relais.
-    // NOTEFAST_SOFTWARE_GL=1 provoque ce cas, pour l'essayer sur un poste normal.
-    let mut opts = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
-    if std::env::var_os("NOTEFAST_SOFTWARE_GL").is_some() {
-        opts.glow_options.hardware_acceleration = eframe::egui_glow::HardwareAcceleration::Off;
-        // Et Direct3D sans la carte graphique, comme sur un serveur.
-        if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut opts.wgpu_options.wgpu_setup {
-            c.native_adapter_selector = Some(Arc::new(|all, _| {
-                let a = all.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu).ok_or("pas de rendu logiciel")?;
-                log(&format!("Rendu : {}", a.get_info().name));
-                Ok(a.clone())
-            }));
+    // Sans pilote graphique (Windows Server, machine virtuelle, bureau à distance), Windows n'offre
+    // qu'OpenGL 1.1, trop ancien : la fenêtre est alors dessinée par le processeur (soft.rs).
+    // NOTEFAST_SOFTWARE=1 le demande d'office.
+    if std::env::var_os("NOTEFAST_SOFTWARE").is_some() {
+        let r = soft::run(viewport, |ctx| {
+            let mut app = App::with_ctx(ctx, start, args);
+            move |ui: &mut egui::Ui| app.frame(ui)
+        });
+        if let Err(e) = r {
+            log(&format!("Rendu logiciel : {e}"));
+            i18n::set(&cfg.ui_lang);
+            let msg = tf!("Impossible d'ouvrir la fenêtre : {e}", "Could not open the window: {e}");
+            MessageDialog::new().set_title("Notefast++").set_description(msg).set_level(MessageLevel::Error).show();
         }
+        return Ok(());
     }
-    // Pris par le premier moteur qui arrive à créer l'application.
+    let opts = eframe::NativeOptions { viewport, ..Default::default() };
+    // Pris par l'application quand OpenGL a démarré.
     let init = std::cell::RefCell::new(Some((start, args)));
-    let run = |opts| {
-        eframe::run_native("Notefast++", opts, Box::new(|cc| {
-            let (start, args) = init.borrow_mut().take().ok_or("application déjà créée")?;
-            Ok(Box::new(App::new(cc, start, args)))
-        }))
+    let Err(e) = eframe::run_native("Notefast++", opts, Box::new(|cc| {
+        let (start, args) = init.borrow_mut().take().ok_or("application déjà créée")?;
+        Ok(Box::new(App::new(cc, start, args)))
+    })) else {
+        return Ok(());
     };
-    let Err(gl) = run(opts.clone()) else { return Ok(()) };
-    log(&format!("OpenGL : {gl}"));
-    if init.borrow().is_none() {
-        return Err(gl); // l'application tournait déjà : ce n'est pas un problème de démarrage
+    log(&format!("Affichage : {e}"));
+    if init.take().is_none() {
+        return Err(e); // l'application tournait déjà : ce n'est pas un problème de démarrage
     }
-    opts.renderer = eframe::Renderer::Wgpu;
-    let Err(dx) = run(opts) else { return Ok(()) };
-    log(&format!("Direct3D 12 : {dx}"));
-    i18n::set(&cfg.ui_lang);
-    let msg = tf!(
-        "Impossible d'ouvrir la fenêtre : ni OpenGL 2 ni Direct3D 12 ne fonctionnent sur ce poste.\n\nOpenGL : {gl}\nDirect3D 12 : {dx}",
-        "Could not open the window: neither OpenGL 2 nor Direct3D 12 works on this computer.\n\nOpenGL: {gl}\nDirect3D 12: {dx}"
-    );
-    MessageDialog::new().set_title("Notefast++").set_description(msg).set_level(MessageLevel::Error).show();
-    Err(dx)
+    // winit n'accepte qu'une boucle d'événements par processus : on se relance.
+    update::relaunch_software();
+    Ok(())
 }
 
 #[cfg(test)]
